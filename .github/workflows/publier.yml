@@ -1,0 +1,59 @@
+# Publie une version : à chaque étiquette vX.Y.Z (créée par « npm run release »),
+# construit l'éditeur, le met en ligne sur GitHub Pages et crée la « Release » GitHub
+# avec les nouveautés du CHANGELOG et un zip du site.
+name: Publier une version
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  construire:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Construire
+        run: npm run build
+        env:
+          BASE_PATH: /${{ github.event.repository.name }}/
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+      - name: Créer la Release GitHub
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          node --input-type=module -e "
+            const { readChangelog } = await import('./scripts/changelog.mjs');
+            const r = readChangelog().find((x) => x.version === process.argv[1]);
+            console.log((r ? r.notes.map((n) => '- ' + n).join('\n') : '') + '\n\nEn ligne : https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/');
+          " "$VERSION" > notes.md
+          (cd dist && zip -qr "../monteur-$VERSION.zip" .)
+          gh release create "$GITHUB_REF_NAME" "monteur-$VERSION.zip" --title "Monteur $VERSION" --notes-file notes.md
+
+  mettre-en-ligne:
+    needs: construire
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploiement.outputs.page_url }}
+    steps:
+      - id: deploiement
+        uses: actions/deploy-pages@v4
