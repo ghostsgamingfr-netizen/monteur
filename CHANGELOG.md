@@ -5,6 +5,7 @@ Chaque version commence par `## X.Y.Z — date`. Ce que tu prépares pour la pro
 
 ## À venir
 
+## 3.2.0 — 2026-12-18
 - Onglet « Effets » à gauche : transitions, looks, mouvements, entrées et sorties de texte, fondus du son, à glisser sur un clip
 - Survol d'un effet : il s'affiche tout de suite sur le clip sélectionné ; un clic l'applique
 - Étoile sur un effet pour le garder dans les favoris
