@@ -137,6 +137,11 @@ export interface MediaClip extends ClipBase {
   fx?: VideoFx;
   transform?: Transform;
   frame?: Frame;
+  /** le son de cette vidéo a été détaché sur une piste son (il n'est plus joué ici) */
+  audioDetached?: boolean;
+  /** son détaché : clip vidéo auquel il reste calé, et son décalage par rapport à lui (s) */
+  linkedTo?: string;
+  linkOffset?: number;
 }
 
 export type TextFont = 'Space Grotesk' | 'Inter' | 'Anton' | 'Playfair Display' | 'Permanent Marker';
@@ -303,11 +308,27 @@ export function defaultProject(): Project {
   };
 }
 
+/** Ordre des groupes de pistes, de haut en bas (= du premier plan vers le fond). */
+const TRACK_RANK: Record<TrackKind, number> = { text: 0, overlay: 1, video: 2, audio: 3 };
+export const sortTracks = (tracks: Track[]) => [...tracks].sort((a, b) => TRACK_RANK[a.kind] - TRACK_RANK[b.kind]);
+
+export const TRACK_LABELS: Record<Exclude<TrackKind, 'video'>, string> = { text: 'Texte', overlay: 'Incrustation', audio: 'Son' };
+
+/** Nom libre pour une nouvelle piste : « Texte 3 », « Son 4 »… */
+export function nextTrackName(tracks: Track[], kind: Exclude<TrackKind, 'video'>) {
+  const base = TRACK_LABELS[kind];
+  const used = new Set(tracks.map((t) => t.name));
+  for (let i = tracks.filter((t) => t.kind === kind).length + 1; ; i++) if (!used.has(`${base} ${i}`)) return `${base} ${i}`;
+}
+
 /** Met à niveau un projet enregistré par une version précédente. */
 export function migrateProject(p: Partial<Project>): Project {
   const tracks = [...(p.tracks ?? DEFAULT_TRACKS)];
+  const hadKinds = new Set(tracks.map((t) => t.kind));
   for (const def of DEFAULT_TRACKS) {
     if (tracks.some((t) => t.id === def.id)) continue;
+    // les pistes sont modifiables : on n'ajoute que les genres apparus dans une version plus récente
+    if (p.tracks && hadKinds.has(def.kind)) continue;
     // les pistes d'incrustation vont juste au-dessus de la vidéo principale
     const at = def.kind === 'overlay' ? tracks.findIndex((t) => t.main) : tracks.length;
     tracks.splice(at < 0 ? tracks.length : at, 0, { ...def });
@@ -315,7 +336,7 @@ export function migrateProject(p: Partial<Project>): Project {
   const clips = (p.clips ?? []).map((c) => (c.type === 'text' ? { ...c, style: { ...DEFAULT_TEXT_STYLE, ...c.style } } : c));
   return {
     aspect: p.aspect ?? '9:16',
-    tracks,
+    tracks: sortTracks(tracks),
     clips,
     categories: p.categories ?? DEFAULT_CATEGORIES.map((c) => ({ ...c })),
     rushes: p.rushes ?? {},
@@ -366,7 +387,14 @@ export function normalize(p: Project): Project {
     prev = next;
     return next;
   });
-  return { ...p, clips };
+  // les sons détachés suivent leur vidéo
+  const byId = new Map(clips.map((c) => [c.id, c]));
+  const linked = clips.map((c) => {
+    if (c.type !== 'media' || !c.linkedTo) return c;
+    const v = byId.get(c.linkedTo);
+    return v ? { ...c, start: Math.max(0, v.start + (c.linkOffset ?? 0)) } : c;
+  });
+  return { ...p, clips: linked };
 }
 
 /**
@@ -375,7 +403,7 @@ export function normalize(p: Project): Project {
  */
 export function gainAt(p: Project, c: MediaClip, lt: number): number {
   const track = p.tracks.find((t) => t.id === c.trackId);
-  if (!track || track.muted) return 0;
+  if (!track || track.muted || c.audioDetached) return 0;
   const d = clipDuration(c);
   let g = c.volume;
   if (c.fadeIn > 0 && lt < c.fadeIn) g *= Math.max(0, lt / c.fadeIn);

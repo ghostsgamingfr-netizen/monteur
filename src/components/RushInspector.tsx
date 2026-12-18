@@ -182,7 +182,7 @@ export function RushInspector({ m }: { m: MediaItem }) {
             <button className="btn primary grow small-btn" onClick={() => st.addMediaClip(m.id, { trackId: main })}>
               Ajouter à la timeline
             </button>
-            <button className="btn ghost small-btn" onClick={() => st.addMediaClip(m.id, { trackId: 'o1' })} title="Par-dessus la vidéo principale (logo, image dans l'image…)">
+            <button className="btn ghost small-btn" onClick={() => st.addMediaClip(m.id, { overlay: true })} title="Par-dessus la vidéo principale (logo, image dans l'image…)">
               En incrustation
             </button>
           </>

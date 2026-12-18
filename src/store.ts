@@ -16,10 +16,13 @@ import {
   ShapeKind,
   TextClip,
   TextStyle,
+  TrackKind,
   clipDuration,
+  nextTrackName,
   defaultProject,
   defaultShape,
   emptyRush,
+  clipEnd,
   isActive,
   mainClips,
   mainTrack,
@@ -28,13 +31,17 @@ import {
   normalize,
   projectDuration,
   resolveOverlap,
+  sortTracks,
   uid,
 } from './types';
+import { Look, applyLook, collectClips, lookOf, pasteClips, selectionEnd } from './clipboard';
 
 export interface AddClipOptions {
   index?: number; // place sur la piste principale
   trackId?: string;
   start?: number; // instant sur une piste libre
+  /** sur la première piste d'incrustation qui a de la place */
+  overlay?: boolean;
   in?: number;
   out?: number;
   /** ne change pas la sélection (actions de Claude) */
@@ -75,19 +82,45 @@ interface EditorState {
   renameCategory: (id: string, name: string) => void;
   removeCategory: (id: string) => void;
   moveMainClip: (id: string, toIndex: number) => void;
+  /** Met le son d'une vidéo sur une piste son (calé sur la vidéo). Renvoie l'id du clip son. */
+  detachAudio: (clipId: string) => string | null;
+  /** Remet le son détaché dans sa vidéo (le clip son est supprimé). */
+  reattachAudio: (clipId: string) => void;
   /** Coupe à la tête de lecture, ou le clip donné à l'instant donné. Renvoie l'id de la 2e moitié. */
   split: (clipId?: string, at?: number) => string | null;
   deleteClip: (id: string) => void;
   setTrackMuted: (trackId: string, muted: boolean) => void;
+  /** Ajoute une piste (en haut de son groupe ; en bas pour le son). Renvoie son id. */
+  addTrack: (kind: Exclude<TrackKind, 'video'>) => string;
+  /** Supprime une piste et ses clips (jamais la vidéo principale, ni la dernière piste d'un genre). */
+  removeTrack: (trackId: string) => void;
+  renameTrack: (trackId: string, name: string) => void;
+  /** Monte (-1) ou descend (+1) une piste dans son groupe. */
+  moveTrack: (trackId: string, dir: -1 | 1) => void;
   setAspect: (a: Aspect) => void;
   undo: () => void;
   redo: () => void;
   loadProject: (p: Project, media: MediaItem[]) => void;
-  newProject: () => void;
 
   seek: (t: number) => void;
   setPlaying: (p: boolean) => void;
-  select: (id: string | null) => void;
+  /** `toggle` : ajoute ou retire le clip de la sélection (Maj/Ctrl + clic). */
+  select: (id: string | null, mode?: 'toggle') => void;
+  /** Tous les clips sélectionnés (le clip principal `selectedClipId` en fait partie). */
+  selectedIds: string[];
+  selectAll: () => void;
+  /** Supprime plusieurs clips d'un coup (et le son détaché des vidéos supprimées). */
+  deleteClips: (ids: string[]) => void;
+  clipboard: Clip[] | null;
+  copySelection: () => number;
+  cutSelection: () => number;
+  /** Colle à la tête de lecture (ou à l'instant donné). Renvoie le nombre de clips collés. */
+  paste: (at?: number) => number;
+  duplicateSelection: () => number;
+  look: Look | null;
+  copyLook: () => boolean;
+  /** Applique les effets copiés à la sélection. Renvoie le nombre de clips modifiés. */
+  pasteLook: () => number;
   selectMedia: (id: string | null) => void;
   setZoom: (z: number) => void;
   setSnapping: (s: boolean) => void;
@@ -99,6 +132,13 @@ let lastKey: string | null = null;
 let lastTime = 0;
 
 export const useEditor = create<EditorState>((set, get) => {
+  /** La sélection, sans les clips qui n'existent plus. */
+  const currentSelection = () => {
+    const { selectedIds, selectedClipId, project } = get();
+    const ids = selectedIds.includes(selectedClipId ?? '') || !selectedClipId ? selectedIds : [...selectedIds, selectedClipId];
+    return ids.filter((id) => project.clips.some((c) => c.id === id));
+  };
+
   /** Applique une modification annulable au projet. */
   const commit = (fn: (p: Project) => Project, key?: string, extra?: Partial<EditorState>) => {
     const now = performance.now();
@@ -172,6 +212,15 @@ export const useEditor = create<EditorState>((set, get) => {
       const extra = opts.silent ? undefined : { selectedClipId: base.id, selectedMediaId: null };
       const target = opts.trackId ? project.tracks.find((t) => t.id === opts.trackId) : undefined;
       const visual = m.kind !== 'audio';
+
+      if (visual && opts.overlay && !target) {
+        // première piste d'incrustation libre à cet instant, sinon la plus proche
+        const at = opts.start ?? playhead;
+        const overlays = project.tracks.filter((t) => t.kind === 'overlay');
+        const free = overlays.find((t) => resolveOverlap(project, '', t.id, at, cout - cin) === at) ?? overlays[0];
+        if (!free) return null;
+        return get().addMediaClip(mediaId, { ...opts, overlay: false, trackId: free.id });
+      }
 
       if (visual && (!target || target.main)) {
         const main = mainTrack(project);
@@ -267,8 +316,75 @@ export const useEditor = create<EditorState>((set, get) => {
     updateClip: (id, patch, key) =>
       commit((p) => ({
         ...p,
-        clips: p.clips.map((c) => (c.id === id ? ({ ...c, ...patch } as Clip) : c)),
+        clips: p.clips.map((c) => {
+          if (c.id !== id) return c;
+          const next = { ...c, ...patch } as Clip;
+          // un son détaché qu'on déplace garde son lien : on change seulement son décalage
+          if (next.type === 'media' && next.linkedTo && 'start' in patch) {
+            const v = p.clips.find((x) => x.id === next.linkedTo);
+            if (v) next.linkOffset = next.start - v.start;
+          }
+          return next;
+        }),
       }), key),
+
+    detachAudio: (clipId) => {
+      const { project, media } = get();
+      const v = project.clips.find((c): c is MediaClip => c.id === clipId && c.type === 'media');
+      const m = v && media.find((x) => x.id === v.mediaId);
+      if (!v || !m?.hasAudio || m.kind !== 'video' || v.audioDetached) return null;
+      const dur = clipDuration(v);
+      const audioTracks = project.tracks.filter((t) => t.kind === 'audio');
+      let track = audioTracks.find((t) => resolveOverlap(project, '', t.id, v.start, dur) === v.start);
+      const id = uid();
+      commit(
+        (p) => {
+          let tracks = p.tracks;
+          if (!track) {
+            track = { id: uid(), kind: 'audio', name: nextTrackName(p.tracks, 'audio'), muted: false };
+            tracks = sortTracks([...p.tracks, track]);
+          }
+          const a: MediaClip = {
+            id,
+            type: 'media',
+            mediaId: v.mediaId,
+            trackId: track.id,
+            start: v.start,
+            in: v.in,
+            out: v.out,
+            speed: v.speed,
+            volume: v.volume,
+            fadeIn: v.fadeIn,
+            fadeOut: v.fadeOut,
+            linkedTo: v.id,
+            linkOffset: 0,
+          };
+          return { ...p, tracks, clips: [...p.clips.map((c) => (c.id === v.id ? { ...v, audioDetached: true } : c)), a] };
+        },
+        undefined,
+        { selectedClipId: id, selectedMediaId: null },
+      );
+      return id;
+    },
+
+    reattachAudio: (clipId) => {
+      const { project } = get();
+      const c = project.clips.find((x): x is MediaClip => x.id === clipId && x.type === 'media');
+      if (!c) return;
+      // depuis la vidéo ou depuis le son détaché
+      const videoId = c.linkedTo ?? c.id;
+      const audioIds = new Set(project.clips.filter((x) => x.type === 'media' && x.linkedTo === videoId).map((x) => x.id));
+      commit(
+        (p) => ({
+          ...p,
+          clips: p.clips
+            .filter((x) => !audioIds.has(x.id))
+            .map((x) => (x.id === videoId && x.type === 'media' ? { ...x, audioDetached: undefined } : x)),
+        }),
+        undefined,
+        { selectedClipId: videoId },
+      );
+    },
 
     edit: (fn, key) => commit(fn, key),
 
@@ -331,11 +447,24 @@ export const useEditor = create<EditorState>((set, get) => {
         right = { ...target, id: uid(), start: t, duration: target.duration - local };
       }
       const tid = target.id;
+      // le son détaché de cette vidéo est coupé au même endroit ; sa 2e moitié suit la 2e moitié de la vidéo
+      const linked = project.clips.find((c): c is MediaClip => c.type === 'media' && c.linkedTo === tid && isActive(c, t) && t - c.start >= MIN_CLIP && clipEnd(c) - t >= MIN_CLIP);
+      let aLeft: MediaClip | null = null;
+      let aRight: MediaClip | null = null;
+      if (linked) {
+        const cut = mediaTime(linked, t - linked.start);
+        aLeft = { ...linked, out: cut, fadeOut: 0 };
+        aRight = { ...linked, id: uid(), in: cut, start: t, fadeIn: 0, linkedTo: right.id, linkOffset: 0 };
+      }
       commit(
         (p) => {
           const clips = [...p.clips];
           const i = clips.findIndex((c) => c.id === tid);
           clips.splice(i, 1, left, right);
+          if (linked && aLeft && aRight) {
+            const j = clips.findIndex((c) => c.id === linked.id);
+            clips.splice(j, 1, aLeft, aRight);
+          }
           return { ...p, clips };
         },
         undefined,
@@ -346,13 +475,55 @@ export const useEditor = create<EditorState>((set, get) => {
 
     deleteClip: (id) =>
       commit(
-        (p) => ({ ...p, clips: p.clips.filter((c) => c.id !== id) }),
+        // supprimer une vidéo supprime aussi son son détaché
+        (p) => ({ ...p, clips: p.clips.filter((c) => c.id !== id && !(c.type === 'media' && c.linkedTo === id)) }),
         undefined,
         { selectedClipId: get().selectedClipId === id ? null : get().selectedClipId },
       ),
 
     setTrackMuted: (trackId, muted) =>
       commit((p) => ({ ...p, tracks: p.tracks.map((t) => (t.id === trackId ? { ...t, muted } : t)) })),
+
+    addTrack: (kind) => {
+      const id = uid();
+      commit((p) => {
+        const track = { id, kind, name: nextTrackName(p.tracks, kind), muted: false };
+        const tracks = [...p.tracks];
+        const first = tracks.findIndex((t) => t.kind === kind);
+        const last = tracks.map((t) => t.kind).lastIndexOf(kind);
+        // texte et incrustation : au premier plan de leur groupe ; son : en dessous
+        tracks.splice(kind === 'audio' ? last + 1 : first < 0 ? 0 : first, 0, track);
+        return { ...p, tracks: sortTracks(tracks) };
+      });
+      return id;
+    },
+
+    removeTrack: (trackId) => {
+      const { project, selectedClipId } = get();
+      const track = project.tracks.find((t) => t.id === trackId);
+      if (!track || track.main || project.tracks.filter((t) => t.kind === track.kind).length < 2) return;
+      const gone = new Set(project.clips.filter((c) => c.trackId === trackId).map((c) => c.id));
+      commit(
+        (p) => ({ ...p, tracks: p.tracks.filter((t) => t.id !== trackId), clips: p.clips.filter((c) => c.trackId !== trackId) }),
+        undefined,
+        { selectedClipId: selectedClipId && gone.has(selectedClipId) ? null : selectedClipId },
+      );
+    },
+
+    renameTrack: (trackId, name) =>
+      commit((p) => ({ ...p, tracks: p.tracks.map((t) => (t.id === trackId ? { ...t, name: name.trim() || t.name } : t)) })),
+
+    moveTrack: (trackId, dir) => {
+      const { tracks } = get().project;
+      const i = tracks.findIndex((t) => t.id === trackId);
+      const j = i + dir;
+      if (i < 0 || j < 0 || j >= tracks.length || tracks[j].kind !== tracks[i].kind) return;
+      commit((p) => {
+        const next = [...p.tracks];
+        [next[i], next[j]] = [next[j], next[i]];
+        return { ...p, tracks: next };
+      });
+    },
 
     setAspect: (aspect) => {
       if (aspect !== get().project.aspect) commit((p) => ({ ...p, aspect }));
@@ -375,13 +546,6 @@ export const useEditor = create<EditorState>((set, get) => {
     loadProject: (project, media) =>
       set({ project: normalize(migrateProject(project)), media, past: [], future: [], playhead: 0, playing: false, selectedClipId: null, selectedMediaId: null }),
 
-    newProject: () => {
-      get().media.forEach((m) => {
-        URL.revokeObjectURL(m.url);
-        if (m.thumb) URL.revokeObjectURL(m.thumb);
-      });
-      set({ project: defaultProject(), media: [], past: [], future: [], playhead: 0, playing: false, selectedClipId: null, selectedMediaId: null });
-    },
 
     seek: (t) => set((s) => ({ playhead: Math.max(0, Math.min(t, projectDuration(s.project))) })),
     setPlaying: (playing) => {
@@ -391,9 +555,87 @@ export const useEditor = create<EditorState>((set, get) => {
       if (playing && playhead >= total - 0.01) set({ playhead: 0 });
       set({ playing });
     },
-    select: (selectedClipId) => set(selectedClipId ? { selectedClipId, selectedMediaId: null } : { selectedClipId }),
+    select: (id, mode) => {
+      if (!id) return set({ selectedClipId: null, selectedIds: [] });
+      if (mode !== 'toggle') return set({ selectedClipId: id, selectedIds: [id], selectedMediaId: null });
+      const cur = currentSelection();
+      if (cur.includes(id)) {
+        const rest = cur.filter((x) => x !== id);
+        return set({ selectedIds: rest, selectedClipId: rest[rest.length - 1] ?? null });
+      }
+      set({ selectedIds: [...cur, id], selectedClipId: id, selectedMediaId: null });
+    },
+    selectedIds: [],
+    selectAll: () => {
+      const ids = get().project.clips.map((c) => c.id);
+      set({ selectedIds: ids, selectedClipId: ids[ids.length - 1] ?? null, selectedMediaId: null });
+    },
+
+    deleteClips: (ids) => {
+      const gone = new Set(ids);
+      commit(
+        (p) => ({ ...p, clips: p.clips.filter((c) => !gone.has(c.id) && !(c.type === 'media' && c.linkedTo && gone.has(c.linkedTo))) }),
+        undefined,
+        { selectedClipId: null, selectedIds: [] },
+      );
+    },
+
+    clipboard: null,
+    copySelection: () => {
+      const ids = currentSelection();
+      if (!ids.length) return 0;
+      const clips = collectClips(get().project, ids);
+      set({ clipboard: clips });
+      return ids.length;
+    },
+    cutSelection: () => {
+      const n = get().copySelection();
+      if (n) get().deleteClips(currentSelection());
+      return n;
+    },
+    paste: (at) => {
+      const { clipboard, project, media, playhead } = get();
+      if (!clipboard?.length) return 0;
+      const res = pasteClips(project, clipboard, at ?? playhead, new Set(media.map((m) => m.id)));
+      if (!res.ids.length) return 0;
+      commit(() => res.project, undefined, { selectedIds: res.ids, selectedClipId: res.ids[0], selectedMediaId: null });
+      return res.ids.length;
+    },
+    duplicateSelection: () => {
+      const ids = currentSelection();
+      if (!ids.length) return 0;
+      const { project, media } = get();
+      const res = pasteClips(project, collectClips(project, ids), selectionEnd(project, ids), new Set(media.map((m) => m.id)));
+      if (!res.ids.length) return 0;
+      commit(() => res.project, undefined, { selectedIds: res.ids, selectedClipId: res.ids[0], selectedMediaId: null });
+      return res.ids.length;
+    },
+
+    look: null,
+    copyLook: () => {
+      const c = get().project.clips.find((x) => x.id === get().selectedClipId);
+      if (!c) return false;
+      set({ look: lookOf(c) });
+      return true;
+    },
+    pasteLook: () => {
+      const { look, project, media } = get();
+      const ids = currentSelection();
+      if (!look || !ids.length) return 0;
+      const isVisual = (c: MediaClip) => media.find((m) => m.id === c.mediaId)?.kind !== 'audio';
+      const res = applyLook(project, ids, look, isVisual);
+      if (res.count) commit(() => res.project);
+      return res.count;
+    },
     selectMedia: (selectedMediaId) => set(selectedMediaId ? { selectedMediaId, selectedClipId: null } : { selectedMediaId }),
     setZoom: (zoom) => set({ zoom: Math.max(8, Math.min(400, zoom)) }),
     setSnapping: (snapping) => set({ snapping }),
   };
+});
+
+// Quand un autre geste change le clip sélectionné (ajout, coupe, Claude…), la multi-sélection repart de lui.
+useEditor.subscribe((s, prev) => {
+  if (s.selectedClipId === prev.selectedClipId) return;
+  if (s.selectedClipId && s.selectedIds.includes(s.selectedClipId)) return;
+  useEditor.setState({ selectedIds: s.selectedClipId ? [s.selectedClipId] : [] });
 });

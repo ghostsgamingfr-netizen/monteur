@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useEditor } from '../store';
 import {
   Clip,
@@ -6,6 +6,7 @@ import {
   MediaClip,
   SHAPE_LABELS,
   ShapeKind,
+  TRACK_LABELS,
   Track,
   categoryOf,
   clipDuration,
@@ -22,6 +23,7 @@ import { syncCutsToBeats, timelineBeats } from '../edits';
 import { analyzeBeats } from '../jobs';
 import { MEDIA_DRAG_TYPE, importFiles, mediaKindDragType } from './MediaBin';
 import { Waveform } from './Waveform';
+import { toast } from '../toast';
 
 const TICK_STEPS = [0.1, 0.25, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600];
 const PAD = 16;
@@ -41,10 +43,14 @@ export function Timeline() {
   const zoom = useEditor((s) => s.zoom);
   const playhead = useEditor((s) => s.playhead);
   const selected = useEditor((s) => s.selectedClipId);
+  const selectedIds = useEditor((s) => s.selectedIds);
+  const [menu, setMenu] = useState<{ x: number; y: number; at: number; clipId: string | null } | null>(null);
   const snapping = useEditor((s) => s.snapping);
   const st = useEditor.getState();
 
   const scrollRef = useRef<HTMLDivElement>(null);
+  const headersRef = useRef<HTMLDivElement>(null);
+  const [renaming, setRenaming] = useState<string | null>(null);
   const tracksRef = useRef<HTMLDivElement>(null);
   const drag = useRef<Drag | null>(null);
   const [, force] = useState(0);
@@ -307,7 +313,7 @@ export function Timeline() {
     return (
       <div
         key={c.id}
-        className={`clip ${cls} ${c.id === selected ? 'selected' : ''} ${moving ? 'moving' : ''}`}
+        className={`clip ${cls} ${c.id === selected ? 'selected' : selectedIds.includes(c.id) ? 'selected also' : ''} ${moving ? 'moving' : ''} ${c.type === 'media' && m?.kind === 'video' && m.hasAudio && m.peaks && track.kind !== 'audio' ? 'has-wave' : ''} ${c.type === 'media' && c.linkedTo ? 'linked' : ''}`}
         style={{
           left: PAD + c.start * zoom,
           width,
@@ -315,10 +321,19 @@ export function Timeline() {
           transform: moving ? `translateX(${d0.dx}px)` : undefined,
           backgroundImage: (track.kind === 'video' || track.kind === 'overlay') && m?.thumb ? `url(${m.thumb})` : undefined,
         }}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (!useEditor.getState().selectedIds.includes(c.id)) st.select(c.id);
+          setMenu({ x: e.clientX, y: e.clientY, at: xToTime(e.clientX), clipId: c.id });
+        }}
         onPointerDown={(e) => {
           e.stopPropagation();
+          if (e.button !== 0) return;
+          if (e.shiftKey || e.ctrlKey || e.metaKey) return st.select(c.id, 'toggle');
           scrollRef.current?.setPointerCapture(e.pointerId);
-          st.select(c.id);
+          if (!selectedIds.includes(c.id) || selectedIds.length < 2) st.select(c.id);
+          else useEditor.setState({ selectedClipId: c.id });
           drag.current = track.main
             ? { kind: 'main-move', id: c.id, startX: e.clientX, dx: 0, active: false }
             : { kind: 'free-move', id: c.id, startX: e.clientX, origStart: c.start, origTrack: c.trackId, active: false, key: `move:${c.id}:${Date.now()}` };
@@ -327,12 +342,18 @@ export function Timeline() {
         {track.kind === 'audio' && c.type === 'media' && m?.peaks && (
           <Waveform peaks={m.peaks} perSec={m.peaksPerSec} from={c.in} to={c.out} bars={width / 3} />
         )}
+        {(track.kind === 'video' || track.kind === 'overlay') && c.type === 'media' && m?.kind === 'video' && m.hasAudio && m.peaks && (
+          <div className={`clip-wave ${c.audioDetached ? 'off' : ''}`} title={c.audioDetached ? 'Son détaché sur une piste son' : undefined}>
+            {!c.audioDetached && <Waveform peaks={m.peaks} perSec={m.peaksPerSec} from={c.in} to={c.out} bars={width / 3} />}
+          </div>
+        )}
         {cat && <i className="clip-cat" style={{ background: cat.color }} title={cat.name} />}
         {clipBeats.map((b) => (
           <i key={b} className="clip-beat" style={{ left: (b - c.start) * zoom }} />
         ))}
         {c.type === 'shape' && <i className="clip-swatch" style={{ background: c.color }} />}
         <span className="clip-label">
+          {c.type === 'media' && c.linkedTo ? '🔗 ' : ''}
           {c.type === 'text' ? c.text.split('\n')[0] || '(texte vide)' : c.type === 'shape' ? SHAPE_LABELS[c.shape] : m?.name ?? 'média manquant'}
           {c.type === 'media' && c.volume !== 1 && m?.hasAudio ? ` · ${Math.round(c.volume * 100)} %` : ''}
           {sp !== 1 ? ` · ×${sp}` : ''}
@@ -343,6 +364,7 @@ export function Timeline() {
             className={`handle ${side}`}
             onPointerDown={(e) => {
               e.stopPropagation();
+              if (e.button !== 0) return;
               scrollRef.current?.setPointerCapture(e.pointerId);
               st.select(c.id);
               drag.current = { kind: 'trim', id: c.id, side, startX: e.clientX, orig: c, key: `trim:${c.id}:${Date.now()}` };
@@ -360,7 +382,12 @@ export function Timeline() {
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><circle cx="6" cy="6" r="3" /><circle cx="6" cy="18" r="3" /><path d="M20 4L8.1 15.9M14.5 14.5L20 20M8.1 8.1L12 12" /></svg>
           Couper <kbd>S</kbd>
         </button>
-        <button className="tool" onClick={() => selectedClip && st.deleteClip(selectedClip.id)} disabled={!selectedClip} title="Supprimer le clip sélectionné (Suppr)">
+        <button
+          className="tool"
+          onClick={() => (selectedIds.length > 1 ? st.deleteClips(selectedIds) : selectedClip && st.deleteClip(selectedClip.id))}
+          disabled={!selectedClip}
+          title="Supprimer les clips sélectionnés (Suppr)"
+        >
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" /></svg>
           Supprimer
         </button>
@@ -383,6 +410,19 @@ export function Timeline() {
             </option>
           ))}
         </select>
+        <select
+          className="tool tool-select"
+          aria-label="Ajouter une piste"
+          value=""
+          onChange={(e) => {
+            if (e.target.value) st.addTrack(e.target.value as keyof typeof TRACK_LABELS);
+          }}
+        >
+          <option value="">+ Piste…</option>
+          <option value="text">Piste texte</option>
+          <option value="overlay">Piste d'incrustation</option>
+          <option value="audio">Piste son</option>
+        </select>
         <button className="tool" onClick={syncBeats} disabled={beatBusy || main.length === 0} title="Place chaque coupe de la vidéo sur le temps fort de la musique le plus proche">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M9 18V5l12-2v13" /><circle cx="6" cy="18" r="3" /><circle cx="18" cy="16" r="3" /></svg>
           {beatBusy ? 'Analyse…' : 'Caler sur le beat'}
@@ -397,7 +437,8 @@ export function Timeline() {
             {beatMsg}
           </span>
         )}
-        {selectedClip && !beatMsg && (
+        {selectedIds.length > 1 && !beatMsg && <span className="tl-info">{selectedIds.length} clips sélectionnés</span>}
+        {selectedClip && selectedIds.length < 2 && !beatMsg && (
           <span className="tl-info">
             {formatTime(selectedClip.start)} → {formatTime(clipEnd(selectedClip))} ({clipDuration(selectedClip).toFixed(2)} s)
           </span>
@@ -416,11 +457,59 @@ export function Timeline() {
       </div>
 
       <div className="tl-body">
-        <div className="tl-headers" style={{ paddingTop: RULER_H }}>
-          {rows.map(({ track, h }) => (
+        <div className="tl-headers" ref={headersRef}>
+          <div className="tl-headers-inner" style={{ paddingTop: RULER_H, height: RULER_H + tracksHeight }}>
+          {rows.map(({ track, h }, i) => {
+            const sameKind = tracks.filter((t) => t.kind === track.kind);
+            const canRemove = !track.main && sameKind.length > 1;
+            const canUp = tracks[i - 1]?.kind === track.kind;
+            const canDown = tracks[i + 1]?.kind === track.kind;
+            const count = clips.filter((c) => c.trackId === track.id).length;
+            return (
             <div key={track.id} className={`tl-header ${track.kind}`} style={{ height: h }}>
               <span className="dot" />
-              <span className="tl-header-name">{track.name}</span>
+              {renaming === track.id ? (
+                <input
+                  className="tl-rename"
+                  defaultValue={track.name}
+                  autoFocus
+                  aria-label="Nom de la piste"
+                  onFocus={(e) => e.target.select()}
+                  onBlur={(e) => {
+                    st.renameTrack(track.id, e.target.value);
+                    setRenaming(null);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+                    if (e.key === 'Escape') setRenaming(null);
+                  }}
+                />
+              ) : (
+                <span className="tl-header-name" title="Double-clic pour renommer" onDoubleClick={() => setRenaming(track.id)}>
+                  {track.name}
+                </span>
+              )}
+              {!track.main && (
+                <span className="tl-track-tools">
+                  <button aria-label={`Monter ${track.name}`} title="Monter la piste" disabled={!canUp} onClick={() => st.moveTrack(track.id, -1)}>
+                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" aria-hidden="true"><path d="M6 15l6-6 6 6" /></svg>
+                  </button>
+                  <button aria-label={`Descendre ${track.name}`} title="Descendre la piste" disabled={!canDown} onClick={() => st.moveTrack(track.id, 1)}>
+                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg>
+                  </button>
+                  <button
+                    aria-label={`Supprimer ${track.name}`}
+                    title={canRemove ? 'Supprimer la piste' : `Il faut garder au moins une piste ${TRACK_LABELS[track.kind as keyof typeof TRACK_LABELS].toLowerCase()}`}
+                    disabled={!canRemove}
+                    onClick={() => {
+                      if (count && !window.confirm(`Supprimer « ${track.name} » et ${count > 1 ? `ses ${count} clips` : 'son clip'} ? (Ctrl+Z pour annuler)`)) return;
+                      st.removeTrack(track.id);
+                    }}
+                  >
+                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
+                  </button>
+                </span>
+              )}
               <button
                 className={`mute ${track.muted ? 'on' : ''}`}
                 aria-pressed={track.muted}
@@ -435,7 +524,9 @@ export function Timeline() {
                 )}
               </button>
             </div>
-          ))}
+            );
+          })}
+          </div>
         </div>
 
         <div
@@ -450,6 +541,9 @@ export function Timeline() {
             setDropGhost(null);
           }}
           onDrop={onDrop}
+          onScroll={(e) => {
+            if (headersRef.current) headersRef.current.scrollTop = e.currentTarget.scrollTop;
+          }}
           onWheel={(e) => {
             if (e.ctrlKey) {
               e.preventDefault();
@@ -473,10 +567,15 @@ export function Timeline() {
                   className={`tl-row ${track.kind} ${track.muted ? 'muted' : ''}`}
                   style={{ top, height: h }}
                   onPointerDown={(e) => {
-                    if (e.target === e.currentTarget) {
+                    if (e.target === e.currentTarget && e.button === 0) {
                       st.select(null);
                       startScrub(e);
                     }
+                  }}
+                  onContextMenu={(e) => {
+                    if (e.target !== e.currentTarget) return;
+                    e.preventDefault();
+                    setMenu({ x: e.clientX, y: e.clientY, at: xToTime(e.clientX), clipId: null });
                   }}
                 >
                   {track.main && main.length === 0 && <div className="tl-empty">Glisse une vidéo ici</div>}
@@ -518,6 +617,84 @@ export function Timeline() {
           </div>
         </div>
       </div>
+      {menu && <ClipMenu menu={menu} onClose={() => setMenu(null)} />}
     </section>
+  );
+}
+
+/** Menu du clic droit sur un clip ou sur une piste vide. */
+function ClipMenu({ menu, onClose }: { menu: { x: number; y: number; at: number; clipId: string | null }; onClose: () => void }) {
+  const s = useEditor.getState();
+  const clip = s.project.clips.find((c) => c.id === menu.clipId);
+  const m = clip?.type === 'media' ? s.media.find((x) => x.id === clip.mediaId) : undefined;
+  const n = s.selectedIds.length;
+  const plural = n > 1 ? `les ${n} clips` : 'le clip';
+  const run = (fn: () => void) => () => {
+    fn();
+    onClose();
+  };
+  type Item = { label: string; keys?: string; fn: () => void; danger?: boolean; off?: boolean } | 'sep';
+  const items: Item[] = clip
+    ? [
+        { label: `Copier ${plural}`, keys: 'Ctrl+C', fn: () => s.copySelection() && toast(n > 1 ? `${n} clips copiés` : 'Clip copié') },
+        { label: `Couper ${plural}`, keys: 'Ctrl+X', fn: () => s.cutSelection() },
+        { label: 'Dupliquer', keys: 'Ctrl+D', fn: () => s.duplicateSelection() },
+        { label: 'Coller à la tête de lecture', keys: 'Ctrl+V', fn: () => s.paste(), off: !s.clipboard },
+        'sep',
+        { label: 'Copier les effets', keys: 'Ctrl+Alt+C', fn: () => s.copyLook() && toast('Effets copiés'), off: n > 1 },
+        {
+          label: n > 1 ? `Coller les effets sur ${n} clips` : 'Coller les effets',
+          keys: 'Ctrl+Alt+V',
+          fn: () => {
+            const k = s.pasteLook();
+            toast(k ? `Effets collés sur ${k} clip${k > 1 ? 's' : ''}` : 'Ces effets ne vont pas sur ce genre de clip');
+          },
+          off: !s.look,
+        },
+        ...(clip.type === 'media' && m?.kind === 'video' && m.hasAudio && n < 2
+          ? [
+              clip.audioDetached
+                ? { label: 'Rattacher le son', fn: () => s.reattachAudio(clip.id) }
+                : { label: 'Détacher le son', fn: () => s.detachAudio(clip.id) },
+            ]
+          : []),
+        ...(clip.type === 'media' && clip.linkedTo ? [{ label: 'Remettre le son dans la vidéo', fn: () => s.reattachAudio(clip.id) }] : []),
+        { label: 'Couper ici', keys: 'S', fn: () => s.split(clip.id, menu.at), off: n > 1 },
+        'sep',
+        { label: `Supprimer ${plural}`, keys: 'Suppr', danger: true, fn: () => (n > 1 ? s.deleteClips(s.selectedIds) : s.deleteClip(clip.id)) },
+      ]
+    : [
+        { label: 'Coller ici', keys: 'Ctrl+V', fn: () => s.paste(menu.at), off: !s.clipboard },
+        { label: 'Tout sélectionner', keys: 'Ctrl+A', fn: () => s.selectAll(), off: !s.project.clips.length },
+      ];
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+  const W = 250;
+  const H = items.length * 30;
+  return (
+    <div className="ctx-backdrop" onPointerDown={onClose} onContextMenu={(e) => { e.preventDefault(); onClose(); }}>
+      <div
+        className="ctx-menu"
+        role="menu"
+        style={{ left: Math.min(menu.x, window.innerWidth - W - 8), top: Math.min(menu.y, window.innerHeight - H - 8), width: W }}
+        onPointerDown={(e) => e.stopPropagation()}
+      >
+        {items.map((it, i) =>
+          it === 'sep' ? (
+            <hr key={i} />
+          ) : (
+            <button key={i} role="menuitem" className={it.danger ? 'danger' : ''} disabled={it.off} onClick={run(it.fn)} autoFocus={i === 0}>
+              <span>{it.label}</span>
+              {it.keys && <kbd>{it.keys}</kbd>}
+            </button>
+          ),
+        )}
+      </div>
+    </div>
   );
 }

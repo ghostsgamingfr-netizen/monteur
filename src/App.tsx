@@ -1,13 +1,17 @@
 import { useEffect, useState } from 'react';
 import { useEditor } from './store';
 import { Aspect, projectDuration } from './types';
-import { MediaBin } from './components/MediaBin';
+import { MediaBin, importFiles } from './components/MediaBin';
 import { Preview } from './components/Preview';
 import { Timeline } from './components/Timeline';
 import { Inspector } from './components/Inspector';
 import { ExportDialog } from './components/ExportDialog';
-import { clearSaved, flushSave, loadSaved, startAutosave } from './persist';
+import { flushSave, startPersistence, useProjectInfo } from './persist';
+import { toast } from './toast';
+import { Toast } from './components/Toast';
+import { ProjectsDialog } from './components/ProjectsDialog';
 import { WhatsNew } from './components/WhatsNew';
+import { HelpDialog } from './components/HelpDialog';
 import { APP_VERSION, unseenReleases, useUpdateCheck } from './version';
 
 const ASPECTS: Aspect[] = ['9:16', '1:1', '16:9'];
@@ -29,23 +33,33 @@ export default function App() {
   });
   const remote = useUpdateCheck();
 
+  const projectName = useProjectInfo((s) => s.name);
+  const [projects, setProjects] = useState(false);
+  const [help, setHelp] = useState(false);
+
   // Reprise du dernier projet, puis sauvegarde automatique
   useEffect(() => {
-    let stop: (() => void) | null = null;
-    let cancelled = false;
-    loadSaved()
-      .then((saved) => {
-        if (!cancelled && saved) useEditor.getState().loadProject(saved.project, saved.media);
-      })
+    startPersistence(setSaveError)
       .catch((e) => setSaveError(`Impossible de reprendre le projet précédent : ${e instanceof Error ? e.message : e}`))
-      .finally(() => {
-        if (cancelled) return;
-        stop = startAutosave(setSaveError);
-        setReady(true);
-      });
+      .finally(() => setReady(true));
+  }, []);
+
+  // Fichiers lâchés n'importe où (hors rushes et timeline, qui ont leur propre dépôt) : on les importe
+  // au lieu de laisser le navigateur ouvrir le fichier et quitter le montage.
+  useEffect(() => {
+    const over = (e: DragEvent) => {
+      if (e.dataTransfer?.types.includes('Files')) e.preventDefault();
+    };
+    const drop = (e: DragEvent) => {
+      if (!e.dataTransfer?.files.length || e.defaultPrevented) return; // déjà pris par les rushes ou la timeline
+      e.preventDefault();
+      importFiles(e.dataTransfer.files).then(() => toast('Ajouté aux rushes'));
+    };
+    window.addEventListener('dragover', over);
+    window.addEventListener('drop', drop);
     return () => {
-      cancelled = true;
-      stop?.();
+      window.removeEventListener('dragover', over);
+      window.removeEventListener('drop', drop);
     };
   }, []);
 
@@ -53,7 +67,7 @@ export default function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement;
-      if (t.closest('input, select, textarea, dialog')) return;
+      if (t instanceof Element && t.closest('input, select, textarea, dialog')) return;
       const s = useEditor.getState();
       const mod = e.ctrlKey || e.metaKey;
       const k = e.key.toLowerCase();
@@ -63,8 +77,38 @@ export default function App() {
       } else if (mod && k === 'y') {
         e.preventDefault();
         s.redo();
+      } else if (mod && e.altKey && k === 'c') {
+        e.preventDefault();
+        if (s.copyLook()) toast('Effets copiés : sélectionne d’autres clips puis Ctrl+Alt+V');
+      } else if (mod && e.altKey && k === 'v') {
+        e.preventDefault();
+        if (!s.look) toast('Copie d’abord les effets d’un clip (Ctrl+Alt+C)');
+        else {
+          const n = s.pasteLook();
+          toast(n ? `Effets collés sur ${n} clip${n > 1 ? 's' : ''}` : 'Ces effets ne vont pas sur ce genre de clip');
+        }
+      } else if (mod && k === 'c') {
+        const n = s.copySelection();
+        if (n) toast(`${n} clip${n > 1 ? 's' : ''} copié${n > 1 ? 's' : ''}`);
+      } else if (mod && k === 'x') {
+        const n = s.cutSelection();
+        if (n) toast(`${n} clip${n > 1 ? 's' : ''} coupé${n > 1 ? 's' : ''} : Ctrl+V pour coller`);
+      } else if (mod && k === 'v') {
+        if (s.clipboard) {
+          e.preventDefault();
+          s.paste();
+        }
+      } else if (mod && k === 'd') {
+        e.preventDefault();
+        s.duplicateSelection();
+      } else if (mod && k === 'a') {
+        e.preventDefault();
+        s.selectAll();
       } else if (mod) {
         return;
+      } else if (e.key === '?') {
+        e.preventDefault();
+        setHelp(true);
       } else if (e.key === ' ') {
         e.preventDefault();
         s.setPlaying(!s.playing);
@@ -72,6 +116,8 @@ export default function App() {
         s.split();
       } else if (k === 't') {
         s.addText();
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && s.selectedIds.length > 1) {
+        s.deleteClips(s.selectedIds);
       } else if ((e.key === 'Delete' || e.key === 'Backspace') && s.selectedClipId) {
         s.deleteClip(s.selectedClipId);
       } else if (e.key === 'Escape') {
@@ -101,12 +147,6 @@ export default function App() {
     };
   }, []);
 
-  const newProject = async () => {
-    if (!window.confirm('Commencer un nouveau projet ? Le montage actuel et ses fichiers importés seront effacés de ce navigateur.')) return;
-    useEditor.getState().newProject();
-    await clearSaved().catch(() => {});
-  };
-
   if (!ready) return <div className="loading">Chargement du projet…</div>;
 
   const update = async () => {
@@ -122,8 +162,10 @@ export default function App() {
           v{APP_VERSION}
         </button>
         <div className="divider" />
-        <button className="link-btn" onClick={newProject}>
-          Nouveau projet
+        <button className="project-btn" onClick={() => setProjects(true)} title="Tes projets : nouveau, ouvrir, dupliquer, enregistrer dans un fichier">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z" /></svg>
+          <span>{projectName || 'Projet'}</span>
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg>
         </button>
         <span className="muted small">Sauvegarde automatique dans ce navigateur</span>
         <div className="spacer" />
@@ -134,6 +176,9 @@ export default function App() {
             </button>
           ))}
         </div>
+        <button className="icon-btn" aria-label="Raccourcis, aide et signaler un problème (?)" title="Raccourcis, aide et signaler un problème (?)" onClick={() => setHelp(true)}>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M9.5 9.5a2.5 2.5 0 014.6 1.3c0 1.7-2.1 2.2-2.1 3.7M12 17.5v.01" /></svg>
+        </button>
         <button className="icon-btn" aria-label="Annuler (Ctrl+Z)" title="Annuler (Ctrl+Z)" onClick={undo} disabled={!canUndo}>
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M9 14L4 9l5-5" /><path d="M4 9h11a5 5 0 010 10h-3" /></svg>
         </button>
@@ -158,6 +203,9 @@ export default function App() {
         </div>
       )}
 
+      {projects && <ProjectsDialog onClose={() => setProjects(false)} />}
+      <Toast />
+      {help && <HelpDialog onClose={() => setHelp(false)} />}
       {news && <WhatsNew releases={news === 'all' ? undefined : news} onClose={() => setNews(null)} />}
 
       {!supported && (

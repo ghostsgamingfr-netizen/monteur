@@ -76,7 +76,7 @@ export async function exportProject(opts: ExportOptions): Promise<Blob> {
 
     // ——— 1. Mixage du son ———
     onProgress(0, 'Mixage du son');
-    const audible = project.clips.filter((c): c is MediaClip => c.type === 'media' && mediaOf(c).hasAudio && c.volume > 0);
+    const audible = project.clips.filter((c): c is MediaClip => c.type === 'media' && mediaOf(c).hasAudio && c.volume > 0 && !c.audioDetached);
     let mix: AudioBuffer | null = null;
     if (audible.length) {
       const octx = new OfflineAudioContext(2, Math.ceil(total * SAMPLE_RATE), SAMPLE_RATE);

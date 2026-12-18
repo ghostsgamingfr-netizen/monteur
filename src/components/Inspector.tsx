@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useEditor } from '../store';
+import { toast } from '../toast';
 import { analyzeSpeech, speechJobKey, useJobs } from '../jobs';
 import { subtitlesForClip } from '../edits';
 import { transformOf } from '../render';
@@ -352,14 +353,41 @@ function MediaInspector({ c, isMain, isFirst, overlay }: { c: MediaClip; isMain:
         </label>
       )}
       {visual && <VisualSections c={c} overlay={overlay} />}
-      {m?.hasAudio ? (
+      {m?.kind === 'video' && m.hasAudio && (
+        <div className="insp-row detach-row">
+          {c.audioDetached ? (
+            <>
+              <span className="muted small">Le son est sur une piste son.</span>
+              <button className="btn ghost small-btn" onClick={() => useEditor.getState().reattachAudio(c.id)} title="Supprime le son détaché et remet le son dans la vidéo">
+                Rattacher le son
+              </button>
+            </>
+          ) : c.linkedTo ? (
+            <>
+              <span className="muted small">🔗 Son détaché d'une vidéo : il la suit quand tu la déplaces.</span>
+              <button className="btn ghost small-btn" onClick={() => useEditor.getState().reattachAudio(c.id)}>
+                Remettre dans la vidéo
+              </button>
+            </>
+          ) : (
+            <button
+              className="btn ghost small-btn"
+              onClick={() => useEditor.getState().detachAudio(c.id)}
+              title="Met le son de cette vidéo sur une piste son, pour le couper, le décaler ou le régler à part"
+            >
+              Détacher le son
+            </button>
+          )}
+        </div>
+      )}
+      {m?.hasAudio && !c.audioDetached ? (
         <Section title="Son" open={!visual}>
           <Slider label="Volume" value={c.volume} min={0} max={MAX_GAIN} step={0.01} format={pct} onChange={(v) => updateClip(c.id, { volume: v }, `vol:${c.id}`)} />
           <Slider label="Fondu à l'entrée" value={c.fadeIn} min={0} max={Math.min(5, d)} step={0.05} format={sec} onChange={(v) => updateClip(c.id, { fadeIn: v }, `fin:${c.id}`)} />
           <Slider label="Fondu à la sortie" value={c.fadeOut} min={0} max={Math.min(5, d)} step={0.05} format={sec} onChange={(v) => updateClip(c.id, { fadeOut: v }, `fout:${c.id}`)} />
         </Section>
       ) : (
-        m?.kind === 'video' && <p className="muted small">Ce fichier n'a pas de son.</p>
+        m?.kind === 'video' && !m.hasAudio && <p className="muted small">Ce fichier n'a pas de son.</p>
       )}
       {isMain && !isFirst && (
         <>
@@ -393,7 +421,7 @@ function MediaInspector({ c, isMain, isFirst, overlay }: { c: MediaClip; isMain:
           )}
         </>
       )}
-      {m?.hasAudio && <SubtitleButton c={c} />}
+      {m?.hasAudio && !c.audioDetached && <SubtitleButton c={c} />}
     </>
   );
 }
@@ -448,6 +476,42 @@ function ShapeInspector({ c }: { c: ShapeClip }) {
 
 // ——— Panneau ———
 
+/** Plusieurs clips sélectionnés : actions groupées. */
+function MultiInspector() {
+  const s = useEditor.getState();
+  const ids = useEditor((x) => x.selectedIds);
+  const all = useEditor((x) => x.project.clips);
+  const clips = all.filter((c) => ids.includes(c.id));
+  const look = useEditor((x) => x.look);
+  const kinds = new Set(clips.map((c) => (c.type === 'media' ? 'média' : c.type === 'text' ? 'texte' : 'forme')));
+  return (
+    <div className="insp-multi">
+      <div className="insp-kind">Sélection</div>
+      <p className="insp-meta">
+        {ids.length} clips
+        <span>{[...kinds].join(', ')}</span>
+      </p>
+      <div className="multi-actions">
+        <button className="btn ghost" onClick={() => s.copySelection() && toast(`${ids.length} clips copiés`)}>Copier <kbd>Ctrl+C</kbd></button>
+        <button className="btn ghost" onClick={() => s.duplicateSelection()}>Dupliquer <kbd>Ctrl+D</kbd></button>
+        <button
+          className="btn ghost"
+          disabled={!look}
+          title={look ? 'Applique les effets copiés aux clips du même genre' : 'Copie d’abord les effets d’un clip (clic droit sur le clip)'}
+          onClick={() => {
+            const n = s.pasteLook();
+            toast(n ? `Effets collés sur ${n} clip${n > 1 ? 's' : ''}` : 'Ces effets ne vont pas sur ce genre de clip');
+          }}
+        >
+          Coller les effets <kbd>Ctrl+Alt+V</kbd>
+        </button>
+        <button className="btn ghost danger" onClick={() => s.deleteClips(ids)}>Supprimer <kbd>Suppr</kbd></button>
+      </div>
+      <p className="muted small">Maj + clic ou Ctrl + clic sur un clip pour l'ajouter ou le retirer de la sélection. Échap pour tout désélectionner.</p>
+    </div>
+  );
+}
+
 function Settings() {
   const project = useEditor((s) => s.project);
   const selected = useEditor((s) => s.selectedClipId);
@@ -457,8 +521,10 @@ function Settings() {
   const track = c && project.tracks.find((t) => t.id === c.trackId);
   const main = mainClips(project);
   const rush = media.find((m) => m.id === selectedMedia);
+  const many = useEditor((s) => s.selectedIds.length);
 
   if (rush) return <RushInspector m={rush} />;
+  if (many > 1) return <MultiInspector />;
   if (!c) {
     return (
       <div className="insp-empty">

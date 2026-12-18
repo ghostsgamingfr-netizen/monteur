@@ -139,7 +139,7 @@ export function MediaBin() {
   const addToTimeline = (m: MediaItem) => {
     const cat = catOf(m);
     // un logo ou une image de la catégorie « Logos » va en incrustation
-    if (m.kind === 'image' && cat?.id === 'logos') st.addMediaClip(m.id, { trackId: 'o1' });
+    if (m.kind === 'image' && cat?.id === 'logos') st.addMediaClip(m.id, { overlay: true });
     else st.addMediaClip(m.id, m.kind === 'audio' ? {} : { trackId: mainTrack(useEditor.getState().project).id });
   };
 

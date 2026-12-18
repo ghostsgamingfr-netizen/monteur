@@ -5,6 +5,17 @@ Chaque version commence par `## X.Y.Z — date`. Ce que tu prépares pour la pro
 
 ## À venir
 
+- Plusieurs projets : bouton du projet en haut pour en créer, ouvrir, renommer, dupliquer ou supprimer
+- Enregistrer un projet dans un fichier .monteur (vidéos comprises) et le rouvrir sur un autre PC
+- Ajouter, renommer (double-clic), monter, descendre et supprimer des pistes de texte, d'incrustation et de son
+- Le son des vidéos s'affiche sous le clip ; « Détacher le son » le met sur une piste son, calé sur la vidéo
+- Sélection de plusieurs clips (Maj + clic), copier, couper, coller, dupliquer (Ctrl+C, X, V, D)
+- Copier les effets d'un clip et les coller sur d'autres (Ctrl+Alt+C puis Ctrl+Alt+V)
+- Clic droit sur un clip pour toutes ses actions
+- Fichiers lâchés n'importe où dans la fenêtre : ajoutés aux rushes
+- Zones de sécurité TikTok, Reels et Shorts dans l'aperçu
+- Aide des raccourcis (touche ?) et bouton « Signaler un problème »
+
 ## 3.0.0 — 2026-12-17
 
 - Rushes rangés par catégories (Intro, Outro, Plan principal, Plans de coupe, Musique, Voix, Logos, et les tiennes), étoiles, notes, recherche et tri

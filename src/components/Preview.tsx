@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useEditor } from '../store';
 import { ASPECT_SIZES, Clip, MediaItem, Project, formatTime, projectDuration } from '../types';
 import { PreviewEngine } from '../playback';
@@ -45,6 +45,12 @@ const FRAME = 1 / 30;
 
 export function Preview() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [box, setBox] = useState({ w: 0, h: 0 });
+  const [zone, setZoneState] = useState<SafeZone>(() => (localStorage.getItem('monteur.zones') as SafeZone) || 'none');
+  const setZone = (z: SafeZone) => {
+    setZoneState(z);
+    localStorage.setItem('monteur.zones', z);
+  };
   const stageRef = useRef<HTMLDivElement>(null);
   const engine = useRef<PreviewEngine | null>(null);
   const project = useEditor((s) => s.project);
@@ -97,6 +103,7 @@ export function Preview() {
       const cssH = Math.max(1, Math.floor(H * scale));
       c.style.width = `${cssW}px`;
       c.style.height = `${cssH}px`;
+      setBox({ w: cssW, h: cssH });
       const dpr = Math.min(2, window.devicePixelRatio || 1);
       c.width = Math.round(cssW * dpr);
       c.height = Math.round(cssH * dpr);
@@ -190,6 +197,7 @@ export function Preview() {
           onWheel={onWheel}
         />
         {project.clips.length === 0 && <div className="preview-empty">Ajoute une vidéo à la timeline pour commencer</div>}
+        {zone !== 'none' && project.aspect === '9:16' && box.w > 0 && <SafeZones zone={zone} w={box.w} h={box.h} />}
       </div>
       <div className="transport">
         <button className="round" aria-label="Image précédente" onClick={() => seek(playhead - FRAME)}>
@@ -208,7 +216,49 @@ export function Preview() {
         <span className="timecode">
           {formatTime(playhead)} / {formatTime(total)}
         </span>
+        <select
+          className="zones-select"
+          value={project.aspect === '9:16' ? zone : 'none'}
+          disabled={project.aspect !== '9:16'}
+          onChange={(e) => setZone(e.target.value as SafeZone)}
+          aria-label="Zones de sécurité"
+          title={project.aspect === '9:16' ? 'Montre où l’appli cache ta vidéo (boutons, légende…) pour ne rien y mettre d’important' : 'Les zones de sécurité concernent le format vertical 9:16'}
+        >
+          <option value="none">Zones : aucune</option>
+          {Object.entries(SAFE_ZONES).map(([k, z]) => (
+            <option key={k} value={k}>
+              Zones {z.label}
+            </option>
+          ))}
+        </select>
       </div>
     </section>
+  );
+}
+
+// ——— Zones de sécurité (format 9:16, en pixels d'une image 1080 × 1920, valeurs approximatives) ———
+
+type SafeZone = 'none' | keyof typeof SAFE_ZONES;
+const SAFE_ZONES = {
+  tiktok: { label: 'TikTok', top: 150, bottom: 420, right: 150, rightFrom: 640, left: 0 },
+  reels: { label: 'Reels', top: 220, bottom: 400, right: 130, rightFrom: 900, left: 0 },
+  shorts: { label: 'Shorts', top: 140, bottom: 380, right: 150, rightFrom: 820, left: 0 },
+} as const;
+
+/** Masque les endroits couverts par l'interface de l'appli (onglets, boutons, légende). */
+function SafeZones({ zone, w, h }: { zone: Exclude<SafeZone, 'none'>; w: number; h: number }) {
+  const z = SAFE_ZONES[zone];
+  const W = 1080;
+  const H = 1920;
+  return (
+    <div className="safe-zones" style={{ width: w, height: h }} aria-hidden="true">
+      <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none">
+        <rect x={0} y={0} width={W} height={z.top} />
+        <rect x={0} y={H - z.bottom} width={W} height={z.bottom} />
+        <rect x={W - z.right} y={z.rightFrom} width={z.right} height={H - z.bottom - z.rightFrom} />
+        <path d={`M40 ${z.top}H${W - 40}M40 ${H - z.bottom}H${W - z.right}V${z.rightFrom}`} className="edge" />
+      </svg>
+      <span className="safe-label">Interface {z.label} (approximatif)</span>
+    </div>
   );
 }
