@@ -17,6 +17,7 @@ import {
 import { MediaClip, MediaItem, Project, clipDuration, gainAt, isActive, mediaTime, projectDuration, speedOf } from './types';
 import { Frame, renderFrame } from './render';
 import { loadBitmap } from './media';
+import { duckEnvelope, duckFactor, normalizeLoudness, voiceChain } from './audiofx';
 
 export interface ExportOptions {
   project: Project;
@@ -26,6 +27,8 @@ export interface ExportOptions {
   fps: number;
   onProgress: (ratio: number, step: string) => void;
   signal: AbortSignal;
+  /** ramène le son à -14 LUFS (volume standard des réseaux) */
+  normalize?: boolean;
 }
 
 const SAMPLE_RATE = 48000;
@@ -80,6 +83,7 @@ export async function exportProject(opts: ExportOptions): Promise<Blob> {
     let mix: AudioBuffer | null = null;
     if (audible.length) {
       const octx = new OfflineAudioContext(2, Math.ceil(total * SAMPLE_RATE), SAMPLE_RATE);
+      const env = duckEnvelope(project, media);
       for (const c of audible) {
         const track = await inputFor(mediaOf(c)).getPrimaryAudioTrack();
         if (!track) continue;
@@ -87,12 +91,18 @@ export async function exportProject(opts: ExportOptions): Promise<Blob> {
         // courbe de volume (fondus, transitions, piste coupée)
         const n = Math.max(2, Math.ceil(d * GAIN_POINTS_PER_SEC));
         const curve = new Float32Array(n);
-        for (let i = 0; i < n; i++) curve[i] = gainAt(project, c, (d * i) / (n - 1));
+        for (let i = 0; i < n; i++) {
+          const lt = (d * i) / (n - 1);
+          curve[i] = gainAt(project, c, lt) * duckFactor(c, c.start + lt, env);
+        }
         if (curve.every((v) => v === 0)) continue;
         const gain = octx.createGain();
         gain.gain.value = curve[0];
         gain.gain.setValueCurveAtTime(curve, c.start, d);
         gain.connect(octx.destination);
+        const chain = voiceChain(octx, c.voice);
+        if (chain) chain.output.connect(gain);
+        const input = chain ? chain.input : gain;
 
         const sink = new AudioBufferSink(track);
         const rate = speedOf(c);
@@ -105,12 +115,17 @@ export async function exportProject(opts: ExportOptions): Promise<Blob> {
           const node = octx.createBufferSource();
           node.buffer = buffer;
           node.playbackRate.value = rate; // ralenti / accéléré (le son change de hauteur)
-          node.connect(gain);
+          node.connect(input);
           node.start(c.start + (from - c.in) / rate, skip, dur);
         }
       }
       mix = await octx.startRendering();
       check();
+      if (opts.normalize) {
+        onProgress(0, 'Volume homogène');
+        mix = await normalizeLoudness(mix);
+        check();
+      }
     }
 
     // ——— 2. Encodeur ———

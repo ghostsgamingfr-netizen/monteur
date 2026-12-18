@@ -376,6 +376,7 @@ export function Preview() {
         <span className="timecode">
           {formatTime(playhead)} / {formatTime(total)}
         </span>
+        <VuMeter engine={engine} playing={playing} />
         <select
           className="zones-select"
           value={project.aspect === '9:16' ? zone : 'none'}
@@ -393,6 +394,57 @@ export function Preview() {
         </select>
       </div>
     </section>
+  );
+}
+
+// ——— Vumètre ———
+
+/** Niveau du son pendant la lecture (gauche / droite), avec maintien des crêtes. Rouge = ça sature. */
+function VuMeter({ engine, playing }: { engine: React.RefObject<PreviewEngine | null>; playing: boolean }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const bars = [...el.querySelectorAll('b')] as HTMLElement[];
+    const holds = [...el.querySelectorAll('u')] as HTMLElement[];
+    const level = [0, 0];
+    const peak = [0, 0];
+    const peakAt = [0, 0];
+    let raf = 0;
+    // échelle en décibels : -48 dB à gauche, 0 dB à droite
+    const pos = (v: number) => Math.max(0, Math.min(1, 1 + (20 * Math.log10(Math.max(v, 1e-5))) / 48));
+    const loop = () => {
+      const now = performance.now();
+      const lv = engine.current?.levels() ?? [0, 0];
+      let clipped = false;
+      for (let ch = 0; ch < 2; ch++) {
+        const p = pos(lv[ch]);
+        level[ch] = p > level[ch] ? p : Math.max(p, level[ch] - 0.02);
+        if (p >= peak[ch] || now - peakAt[ch] > 1200) {
+          peak[ch] = p;
+          peakAt[ch] = now;
+        }
+        if (lv[ch] >= 0.99) clipped = true;
+        bars[ch].style.width = `${level[ch] * 100}%`;
+        holds[ch].style.left = `calc(${peak[ch] * 100}% - 2px)`;
+      }
+      el.classList.toggle('clip', clipped);
+      if (playing || level[0] > 0 || level[1] > 0) raf = requestAnimationFrame(loop);
+    };
+    raf = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(raf);
+  }, [engine, playing]);
+  return (
+    <div className="vu" ref={ref} title="Niveau du son (rouge : ça sature, baisse le volume)" aria-hidden="true">
+      <i>
+        <b />
+        <u />
+      </i>
+      <i>
+        <b />
+        <u />
+      </i>
+    </div>
   );
 }
 

@@ -26,15 +26,17 @@ Une case cochée = disponible en ligne.
 - [x] Stickers et emojis animés, barre de progression, compte à rebours
 
 ## 3.3 — Son
-- [ ] Vumètre
-- [ ] La musique baisse toute seule quand quelqu'un parle
-- [ ] Suppression des silences et des « euh »
-- [ ] Volume homogène à l'export, réduction du bruit, « voix claire » (égaliseur et compresseur)
-- [ ] Bibliothèque de bruitages et de sons par ambiance
-- [ ] Musique adaptée à la durée de la vidéo
-- [ ] Voix off enregistrée au micro
+- [x] Vumètre
+- [x] La musique baisse toute seule quand quelqu'un parle
+- [x] Suppression des silences
+- [ ] Suppression des « euh » (la transcription ne les note pas de façon fiable : à revoir)
+- [x] Volume homogène à l'export, réduction du bruit, « voix claire » (égaliseur et compresseur)
+- [x] Bibliothèque de bruitages et de sons par ambiance
+- [x] Musique adaptée à la durée de la vidéo
+- [x] Voix off enregistrée au micro
 
 ## 3.4 — Animation et mouvement
+- [ ] Voir la liste des effets posés sur un clip (badge sur le clip dans la timeline + liste dans les réglages), et supprimer chacun d'un clic
 - [ ] Animations dans le temps (images clés) avec courbes (douce, rebond, élastique)
 - [ ] Animations de texte lettre par lettre, flou de mouvement
 - [ ] Accélérations progressives, arrêt sur image, vidéo à l'envers, ralenti fluide

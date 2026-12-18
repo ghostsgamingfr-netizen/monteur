@@ -33,7 +33,9 @@ import {
   resolveOverlap,
   sortTracks,
   uid,
+  speedOf,
 } from './types';
+import { speechRanges } from './audiofx';
 import { applyEffect as applyEffectTo, effectById } from './effects';
 import { Look, applyLook, collectClips, lookOf, pasteClips, selectionEnd } from './clipboard';
 
@@ -90,6 +92,10 @@ interface EditorState {
   /** Coupe à la tête de lecture, ou le clip donné à l'instant donné. Renvoie l'id de la 2e moitié. */
   split: (clipId?: string, at?: number) => string | null;
   deleteClip: (id: string) => void;
+  /** Retire les silences d'un clip (il est découpé en morceaux recollés). Renvoie le temps gagné, ou null. */
+  removeSilences: (clipId: string) => number | null;
+  /** Allonge ou raccourcit une musique pour qu'elle finisse avec la vidéo (en boucle si besoin). */
+  fitMusic: (clipId: string) => boolean;
   setTrackMuted: (trackId: string, muted: boolean) => void;
   /** Ajoute une piste (en haut de son groupe ; en bas pour le son). Renvoie son id. */
   addTrack: (kind: Exclude<TrackKind, 'video'>) => string;
@@ -480,6 +486,81 @@ export const useEditor = create<EditorState>((set, get) => {
         clipId ? undefined : { selectedClipId: right.id },
       );
       return right.id;
+    },
+
+    removeSilences: (clipId) => {
+      const { project, media } = get();
+      const c = project.clips.find((x): x is MediaClip => x.id === clipId && x.type === 'media');
+      const m = c && media.find((x) => x.id === c.mediaId);
+      if (!c || !m?.peaks || !m.hasAudio) return null;
+      const ranges = speechRanges(m.peaks, m.peaksPerSec, c.in, c.out);
+      if (!ranges.length) return null;
+      const before = clipDuration(c);
+      const rate = speedOf(c);
+      const isMain = project.tracks.find((t) => t.id === c.trackId)?.main;
+      let at = c.start;
+      const pieces: MediaClip[] = ranges.map(([a, b], i) => {
+        const piece: MediaClip = { ...c, audioDetached: undefined, linkedTo: undefined, linkOffset: undefined, id: i === 0 ? c.id : uid(), in: a, out: b, start: at, fadeIn: i === 0 ? c.fadeIn : 0.02, fadeOut: i === ranges.length - 1 ? c.fadeOut : 0.02, transition: i === 0 ? c.transition : undefined };
+        at += (b - a) / rate;
+        return piece;
+      });
+      const after = pieces.reduce((n, x) => n + clipDuration(x), 0);
+      if (before - after < 0.1) return 0;
+      commit((p) => {
+        const clips: Clip[] = [];
+        for (const x of p.clips) {
+          if (x.id === c.id) clips.push(...pieces);
+          // un son détaché de cette vidéo ne pourrait plus suivre : on le supprime (le son reste dans la vidéo)
+          else if (!(x.type === 'media' && x.linkedTo === c.id)) clips.push(x);
+        }
+        // hors piste principale : on décale ce qui suit sur la même piste
+        const gained = before - after;
+        const end = c.start + before;
+        return {
+          ...p,
+          clips: isMain
+            ? clips
+            : clips.map((x) => (x.trackId === c.trackId && x.start >= end - 1e-6 && !pieces.some((q) => q.id === x.id) ? { ...x, start: x.start - gained } : x)),
+        };
+      });
+      return before - after;
+    },
+
+    fitMusic: (clipId) => {
+      const { project, media } = get();
+      const c = project.clips.find((x): x is MediaClip => x.id === clipId && x.type === 'media');
+      const m = c && media.find((x) => x.id === c.mediaId);
+      if (!c || !m) return false;
+      const main = mainClips(project);
+      const videoEnd = main.length ? Math.max(...main.map(clipEnd)) : Math.max(0, ...project.clips.filter((x) => x.trackId !== c.trackId).map(clipEnd));
+      const next = Math.min(Infinity, ...project.clips.filter((x) => x.trackId === c.trackId && x.start > c.start + 1e-6).map((x) => x.start));
+      const goal = Math.min(videoEnd, next) - c.start;
+      if (goal < MIN_CLIP) return false;
+      const rate = speedOf(c);
+      const fade = Math.min(2, goal / 4);
+      const loops: MediaClip[] = [];
+      let at = c.start;
+      let left = goal;
+      let first = true;
+      while (left > MIN_CLIP && loops.length < 50) {
+        const from = first ? c.in : 0;
+        const avail = (m.duration - from) / rate;
+        const d = Math.min(avail, left);
+        loops.push({ ...c, id: first ? c.id : uid(), start: at, in: from, out: from + d * rate, fadeIn: first ? c.fadeIn : 0.3, fadeOut: 0.3 });
+        at += d;
+        left -= d;
+        first = false;
+      }
+      loops[loops.length - 1].fadeOut = Math.min(fade, clipDuration(loops[loops.length - 1]) / 2);
+      commit((p) => {
+        const clips: Clip[] = [];
+        for (const x of p.clips) {
+          if (x.id === c.id) clips.push(...loops);
+          else clips.push(x);
+        }
+        return { ...p, clips };
+      });
+      return true;
     },
 
     deleteClip: (id) =>

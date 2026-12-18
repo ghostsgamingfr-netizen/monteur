@@ -13,6 +13,7 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
 
   const [quality, setQuality] = useState<keyof typeof QUALITIES>('1080');
   const [fps, setFps] = useState(30);
+  const [normalize, setNormalize] = useState(() => localStorage.getItem('monteur.normaliser') !== 'non');
   const [phase, setPhase] = useState<Phase>({ kind: 'idle' });
   const abort = useRef<AbortController | null>(null);
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -47,6 +48,7 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
         width,
         height,
         fps,
+        normalize,
         signal: ctrl.signal,
         onProgress: (ratio, step) => setPhase({ kind: 'running', ratio, step }),
       });
@@ -86,6 +88,21 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
           </select>
         </label>
       </div>
+
+      <label className="check-row">
+        <input
+          type="checkbox"
+          checked={normalize}
+          disabled={phase.kind === 'running'}
+          onChange={(e) => {
+            setNormalize(e.target.checked);
+            localStorage.setItem('monteur.normaliser', e.target.checked ? 'oui' : 'non');
+          }}
+        />
+        <span>
+          Volume homogène <span className="muted small">(−14 LUFS, le niveau attendu par TikTok, Instagram et YouTube)</span>
+        </span>
+      </label>
 
       {phase.kind === 'running' && (
         <div className="progress-box">

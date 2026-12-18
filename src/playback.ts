@@ -6,11 +6,15 @@ import { useEditor } from './store';
 import { ASPECT_SIZES, MediaClip, gainAt, isActive, mediaTime, projectDuration, speedOf } from './types';
 import { FrameGetter, renderFrame } from './render';
 import { cachedBitmap, loadBitmap } from './media';
+import { duckEnvelope, duckFactor, voiceChain, voiceKey } from './audiofx';
 
 interface Slot {
   el: HTMLMediaElement;
   mediaId: string;
   gain: GainNode | null;
+  src: MediaElementAudioSourceNode | null;
+  chain: { input: AudioNode; output: AudioNode } | null;
+  chainKey: string;
 }
 
 /** Prochaine image : requestAnimationFrame, ou un minuteur si l'onglet est en arrière-plan (rAF y est suspendu). */
@@ -32,6 +36,12 @@ function nextFrame(fn: () => void): () => void {
   };
 }
 
+let previewMuted = false;
+/** Coupe le son de l'aperçu (pendant l'enregistrement d'une voix off). */
+export function setPreviewMuted(m: boolean) {
+  previewMuted = m;
+}
+
 const PRELOAD = 1.0; // on prépare un clip 1 s avant son début
 const MAX_DRIFT = 0.25;
 
@@ -39,6 +49,8 @@ export class PreviewEngine {
   private slots = new Map<string, Slot>();
   private free: Slot[] = [];
   private audio: AudioContext | null = null;
+  private master: GainNode | null = null;
+  private meters: AnalyserNode[] = [];
   private cancelTick: (() => void) | null = null;
   private clockOrigin = 0; // performance.now() quand t = timeOrigin
   private timeOrigin = 0;
@@ -57,15 +69,52 @@ export class PreviewEngine {
   private ensureAudio() {
     if (this.audio) return;
     this.audio = new AudioContext();
+    this.master = this.audio.createGain();
+    this.master.connect(this.audio.destination);
+    // vumètre : un analyseur par canal
+    const split = this.audio.createChannelSplitter(2);
+    this.master.connect(split);
+    this.meters = [0, 1].map((ch) => {
+      const a = this.audio!.createAnalyser();
+      a.fftSize = 1024;
+      split.connect(a, ch);
+      return a;
+    });
     this.slots.forEach((s) => this.connect(s));
     this.free.forEach((s) => this.connect(s));
   }
 
   private connect(s: Slot) {
     if (!this.audio || s.gain) return;
-    const src = this.audio.createMediaElementSource(s.el);
+    s.src = this.audio.createMediaElementSource(s.el);
     s.gain = this.audio.createGain();
-    src.connect(s.gain).connect(this.audio.destination);
+    s.src.connect(s.gain).connect(this.master!);
+  }
+
+  /** Branche (ou enlève) le traitement de la voix du clip sur cet élément. */
+  private route(s: Slot, clip: MediaClip) {
+    const key = voiceKey(clip.voice);
+    if (!this.audio || !s.src || !s.gain || s.chainKey === key) return;
+    s.src.disconnect();
+    s.chain?.output.disconnect();
+    s.chain = voiceChain(this.audio, clip.voice);
+    if (s.chain) {
+      s.src.connect(s.chain.input);
+      s.chain.output.connect(s.gain);
+    } else s.src.connect(s.gain);
+    s.chainKey = key;
+  }
+
+  /** Niveaux crêtes gauche/droite (0..1) pour le vumètre. */
+  levels(): [number, number] {
+    if (!this.meters.length || !this.playing) return [0, 0];
+    const buf = new Float32Array(1024);
+    return this.meters.map((a) => {
+      a.getFloatTimeDomainData(buf);
+      let m = 0;
+      for (const v of buf) m = Math.max(m, Math.abs(v));
+      return m;
+    }) as [number, number];
   }
 
   private slotFor(clip: MediaClip): Slot | null {
@@ -84,7 +133,7 @@ export class PreviewEngine {
       el.src = m.url;
       el.addEventListener('seeked', () => this.requestDraw());
       el.addEventListener('loadeddata', () => this.requestDraw());
-      s = { el, mediaId: m.id, gain: null };
+      s = { el, mediaId: m.id, gain: null, src: null, chain: null, chainKey: '' };
       this.connect(s);
     }
     this.slots.set(clip.id, s);
@@ -109,6 +158,8 @@ export class PreviewEngine {
   private sync(t: number) {
     const { project, media } = this.state;
     const wanted = new Set<string>();
+    const env = duckEnvelope(project, media);
+    if (this.master) this.master.gain.value = previewMuted ? 0 : 1;
     for (const c of project.clips) {
       if (c.type !== 'media') continue;
       const m = media.find((x) => x.id === c.mediaId);
@@ -127,7 +178,8 @@ export class PreviewEngine {
       const rate = speedOf(c);
       if (el.playbackRate !== rate) el.playbackRate = rate;
       const target = active ? mediaTime(c, t - c.start) : c.in;
-      const g = active ? gainAt(project, c, t - c.start) : 0;
+      const g = active ? gainAt(project, c, t - c.start) * duckFactor(c, t, env) : 0;
+      this.route(s, c);
       if (s.gain) s.gain.gain.value = g;
       else el.volume = Math.min(1, g);
 

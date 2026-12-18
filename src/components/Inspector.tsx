@@ -441,6 +441,56 @@ function MediaInspector({ c, isMain, isFirst, overlay }: { c: MediaClip; isMain:
           <Slider label="Volume" value={c.volume} min={0} max={MAX_GAIN} step={0.01} format={pct} onChange={(v) => updateClip(c.id, { volume: v }, `vol:${c.id}`)} />
           <Slider label="Fondu à l'entrée" value={c.fadeIn} min={0} max={Math.min(5, d)} step={0.05} format={sec} onChange={(v) => updateClip(c.id, { fadeIn: v }, `fin:${c.id}`)} />
           <Slider label="Fondu à la sortie" value={c.fadeOut} min={0} max={Math.min(5, d)} step={0.05} format={sec} onChange={(v) => updateClip(c.id, { fadeOut: v }, `fout:${c.id}`)} />
+          <div className="chips">
+            <button
+              className={`chip${c.voice?.clear ? ' on' : ''}`}
+              aria-pressed={!!c.voice?.clear}
+              onClick={() => updateClip(c.id, { voice: { ...c.voice, clear: !c.voice?.clear } })}
+              title="Égaliseur et compresseur : une voix plus nette, plus présente et plus régulière"
+            >
+              Voix claire
+            </button>
+            <button
+              className={`chip${c.voice?.denoise ? ' on' : ''}`}
+              aria-pressed={!!c.voice?.denoise}
+              onClick={() => updateClip(c.id, { voice: { ...c.voice, denoise: !c.voice?.denoise } })}
+              title="Coupe le grondement (vent, clim), le souffle et le ronflement électrique"
+            >
+              Réduire le bruit
+            </button>
+          </div>
+          <Slider
+            label="Baisse quand quelqu'un parle"
+            value={c.duck ?? 0}
+            min={0}
+            max={0.9}
+            step={0.05}
+            format={(v) => (v ? `−${Math.round(v * 100)} %` : 'non')}
+            onChange={(v) => updateClip(c.id, { duck: v || undefined }, `duck:${c.id}`)}
+          />
+          <div className="insp-row wrap">
+            <button
+              className="btn ghost small-btn"
+              title="Découpe le clip pour enlever les blancs de plus d'une demi-seconde"
+              onClick={() => {
+                const g = useEditor.getState().removeSilences(c.id);
+                toast(g === null ? 'Pas de passage parlé trouvé dans ce clip.' : g === 0 ? 'Aucun silence à couper.' : `Silences coupés : ${g.toFixed(1)} s en moins.`);
+              }}
+            >
+              Couper les silences
+            </button>
+            {m?.kind === 'audio' && (
+              <button
+                className="btn ghost small-btn"
+                title="Coupe ou répète la musique pour qu'elle s'arrête avec la vidéo, avec un fondu à la fin"
+                onClick={() => {
+                  if (!useEditor.getState().fitMusic(c.id)) toast('Rien à ajuster : la vidéo est trop courte.');
+                }}
+              >
+                Ajuster à la durée de la vidéo
+              </button>
+            )}
+          </div>
         </Section>
       ) : (
         m?.kind === 'video' && !m.hasAudio && <p className="muted small">Ce fichier n'a pas de son.</p>

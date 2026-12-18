@@ -148,6 +148,11 @@ export interface Mask {
   size: number; // 1 = la forme touche les bords de l'image
 }
 
+export interface VoiceFx {
+  clear?: boolean; // égaliseur + compresseur pour une voix nette et présente
+  denoise?: boolean; // coupe le grondement et le souffle
+}
+
 /** Étalonnage (voir grade.ts). Les roues : un point dans un disque de rayon 1. */
 export interface Grade {
   exposure: number; // en diaphragmes, -2..2
@@ -191,6 +196,10 @@ export interface MediaClip extends ClipBase {
   /** vidéo principale : bandes remplies par la même image floutée (vidéo horizontale en vertical) */
   backdrop?: 'blur';
   grade?: Grade;
+  /** traitement de la voix (voir audiofx.ts) */
+  voice?: VoiceFx;
+  /** 0..1 : baisse automatique de ce son quand quelqu'un parle (musique) */
+  duck?: number;
   blend?: BlendMode;
   mask?: Mask;
   /** le son de cette vidéo a été détaché sur une piste son (il n'est plus joué ici) */
