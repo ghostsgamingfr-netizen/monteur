@@ -4,6 +4,8 @@ Chaque version commence par `## X.Y.Z — date`. Ce que tu prépares pour la pro
 `npm run release` lui donne un numéro, et l'éditeur affiche ces lignes dans « Nouveautés ».
 
 ## À venir
+
+## 3.3.0 — 2026-12-18
 - Onglet « Sons » : 11 bruitages (whoosh, pop, ding, impact, montée…) et 5 ambiances, libres de droits
 - Voix off enregistrée au micro pendant que la vidéo défile, posée au bon endroit
 - Vumètre sous l'aperçu (rouge quand ça sature)
