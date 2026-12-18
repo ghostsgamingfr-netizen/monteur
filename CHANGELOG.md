@@ -5,6 +5,7 @@ Chaque version commence par `## X.Y.Z — date`. Ce que tu prépares pour la pro
 
 ## À venir
 
+## 3.1.0 — 2026-12-18
 - Plusieurs projets : bouton du projet en haut pour en créer, ouvrir, renommer, dupliquer ou supprimer
 - Enregistrer un projet dans un fichier .monteur (vidéos comprises) et le rouvrir sur un autre PC
 - Ajouter, renommer (double-clic), monter, descendre et supprimer des pistes de texte, d'incrustation et de son
