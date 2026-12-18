@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { useEditor } from './store';
 import { Aspect, projectDuration } from './types';
-import { MediaBin, importFiles } from './components/MediaBin';
+import { importFiles } from './components/MediaBin';
+import { LeftPanel } from './components/LeftPanel';
 import { Preview } from './components/Preview';
 import { Timeline } from './components/Timeline';
 import { Inspector } from './components/Inspector';
@@ -223,7 +224,7 @@ export default function App() {
       )}
 
       <main className="workspace">
-        <MediaBin />
+        <LeftPanel />
         <Preview />
         <Inspector />
       </main>

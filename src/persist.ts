@@ -150,7 +150,8 @@ function startAutosave() {
 
   const saveProject = async () => {
     try {
-      const { project, media } = useEditor.getState();
+      const { previewBase, project: shown, media } = useEditor.getState();
+      const project = previewBase ?? shown; // jamais l'aperçu d'un effet survolé
       await putRecord({
         id,
         name: useProjectInfo.getState().name,

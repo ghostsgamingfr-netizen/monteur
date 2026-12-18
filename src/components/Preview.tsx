@@ -20,6 +20,7 @@ function boxOf(ctx: Ctx2D, c: Clip, p: Project, media: MediaItem[], t: number, W
     return { cx: b.x + b.w / 2, cy: b.y + b.h / 2, w: b.w, h: b.h, rotation: c.style.rotation ?? 0 };
   }
   if (c.type === 'shape') {
+    if (c.shape === 'adjust') return null; // couvre toute l'image : on ne l'attrape pas à la souris
     const r = shapeRect(c, W, H);
     return { ...r, rotation: c.rotation };
   }
@@ -43,6 +44,31 @@ function inside(b: Box, x: number, y: number, pad: number) {
 
 const FRAME = 1 / 30;
 
+/** Guides d'alignement affichés pendant un déplacement (en pixels de l'image). */
+let guideLines: { x?: number; y?: number }[] = [];
+/** Taille d'une poignée et distance de la poignée de rotation, en pixels d'écran. */
+const HANDLE_PX = 6;
+const ROT_PX = 26;
+
+/** Coins et poignée de rotation d'un cadre (en pixels de l'image). `u` : pixels de l'image par pixel d'écran. */
+function handlesOf(b: Box, u: number) {
+  const pad = u * 4;
+  const a = (b.rotation * Math.PI) / 180;
+  const at = (lx: number, ly: number) => ({ x: b.cx + lx * Math.cos(a) - ly * Math.sin(a), y: b.cy + lx * Math.sin(a) + ly * Math.cos(a) });
+  const hw = b.w / 2 + pad;
+  const hh = b.h / 2 + pad;
+  return {
+    corners: [at(-hw, -hh), at(hw, -hh), at(hw, hh), at(-hw, hh)],
+    rot: at(0, -hh - ROT_PX * u),
+    top: at(0, -hh),
+  };
+}
+
+type Drag =
+  | { mode: 'move'; id: string; dx: number; dy: number; key: string; b: Box }
+  | { mode: 'scale'; id: string; key: string; orig: Clip; b: Box; d0: number }
+  | { mode: 'rotate'; id: string; key: string; orig: Clip; b: Box };
+
 export function Preview() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [box, setBox] = useState({ w: 0, h: 0 });
@@ -59,7 +85,8 @@ export function Preview() {
   const playing = useEditor((s) => s.playing);
   const selected = useEditor((s) => s.selectedClipId);
   const { setPlaying, seek, select, updateClip } = useEditor.getState();
-  const drag = useRef<{ id: string; dx: number; dy: number; key: string } | null>(null);
+  const drag = useRef<Drag | null>(null);
+  const [cursor, setCursor] = useState<string | undefined>(undefined);
   const wheelKey = useRef('');
 
   const { w: W, h: H } = ASPECT_SIZES[project.aspect];
@@ -75,16 +102,50 @@ export function Preview() {
       const visible = [...activeTexts(s.project, s.playhead), ...activeOverlays(s.project, s.playhead)];
       if (!visible.some((x) => x.id === c.id)) return;
       const { w, h } = ASPECT_SIZES[s.project.aspect];
+      // guides d'alignement
+      const u = h / Math.max(1, canvasRef.current?.getBoundingClientRect().height ?? h); // pixels de l'image par pixel d'écran
+      ctx.save();
+      ctx.strokeStyle = '#ff3df2';
+      ctx.lineWidth = u;
+      for (const g of guideLines) {
+        ctx.beginPath();
+        if (g.x !== undefined) {
+          ctx.moveTo(g.x, 0);
+          ctx.lineTo(g.x, h);
+        } else if (g.y !== undefined) {
+          ctx.moveTo(0, g.y);
+          ctx.lineTo(w, g.y);
+        }
+        ctx.stroke();
+      }
+      ctx.restore();
       const b = boxOf(ctx, c, s.project, s.media, s.playhead, w, h);
       if (!b) return;
-      const pad = h * 0.01;
+      const hd = handlesOf(b, u);
       ctx.save();
-      ctx.translate(b.cx, b.cy);
-      ctx.rotate((b.rotation * Math.PI) / 180);
-      ctx.setLineDash([h * 0.008, h * 0.006]);
-      ctx.lineWidth = h * 0.0025;
       ctx.strokeStyle = '#ff8a3d';
-      ctx.strokeRect(-b.w / 2 - pad, -b.h / 2 - pad, b.w + pad * 2, b.h + pad * 2);
+      ctx.lineWidth = u * 1.5;
+      ctx.setLineDash([u * 5, u * 4]);
+      ctx.beginPath();
+      hd.corners.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
+      ctx.closePath();
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.beginPath();
+      ctx.moveTo(hd.top.x, hd.top.y);
+      ctx.lineTo(hd.rot.x, hd.rot.y);
+      ctx.stroke();
+      ctx.fillStyle = '#fff';
+      for (const p of hd.corners) {
+        ctx.beginPath();
+        ctx.rect(p.x - HANDLE_PX * u, p.y - HANDLE_PX * u, HANDLE_PX * 2 * u, HANDLE_PX * 2 * u);
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.beginPath();
+      ctx.arc(hd.rot.x, hd.rot.y, HANDLE_PX * 1.1 * u, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
       ctx.restore();
     };
     engine.current = e;
@@ -128,10 +189,39 @@ export function Preview() {
     return { x: ((e.clientX - r.left) / r.width) * W, y: ((e.clientY - r.top) / r.height) * H };
   };
 
+  /** pixels de l'image par pixel d'écran */
+  const unit = () => H / Math.max(1, canvasRef.current!.getBoundingClientRect().height);
+
+  /** Poignée du clip sélectionné sous le pointeur. */
+  const handleAt = (pt: { x: number; y: number }) => {
+    const c = project.clips.find((x) => x.id === selected);
+    if (!c || playing) return null;
+    const visible = [...activeTexts(project, playhead), ...activeOverlays(project, playhead)];
+    if (!visible.some((x) => x.id === c.id)) return null;
+    const b = boxOf(canvasRef.current!.getContext('2d')!, c, project, media, playhead, W, H);
+    if (!b) return null;
+    const u = unit();
+    const hd = handlesOf(b, u);
+    const near = (p: { x: number; y: number }) => Math.hypot(p.x - pt.x, p.y - pt.y) <= HANDLE_PX * 1.8 * u;
+    if (near(hd.rot)) return { c, b, mode: 'rotate' as const };
+    if (hd.corners.some(near)) return { c, b, mode: 'scale' as const };
+    return null;
+  };
+
   const onPointerDown = (e: React.PointerEvent) => {
     if (playing) return;
     const ctx = canvasRef.current!.getContext('2d')!;
     const pt = toImage(e);
+    const h = handleAt(pt);
+    if (h) {
+      canvasRef.current!.setPointerCapture(e.pointerId);
+      const key = `${h.mode}:${h.c.id}:${Date.now()}`;
+      drag.current =
+        h.mode === 'scale'
+          ? { mode: 'scale', id: h.c.id, key, orig: h.c, b: h.b, d0: Math.max(1, Math.hypot(pt.x - h.b.cx, pt.y - h.b.cy)) }
+          : { mode: 'rotate', id: h.c.id, key, orig: h.c, b: h.b };
+      return;
+    }
     // premier plan d'abord : textes, puis incrustations et formes
     const candidates: Clip[] = [...activeTexts(project, playhead).reverse(), ...activeOverlays(project, playhead).reverse()];
     let hit: { c: Clip; b: Box } | null = null;
@@ -145,7 +235,7 @@ export function Preview() {
     if (!hit) return;
     select(hit.c.id);
     canvasRef.current!.setPointerCapture(e.pointerId);
-    drag.current = { id: hit.c.id, dx: pt.x - hit.b.cx, dy: pt.y - hit.b.cy, key: `pos:${hit.c.id}:${Date.now()}` };
+    drag.current = { mode: 'move', id: hit.c.id, dx: pt.x - hit.b.cx, dy: pt.y - hit.b.cy, key: `pos:${hit.c.id}:${Date.now()}`, b: hit.b };
   };
 
   /** Molette sur l'élément sélectionné : change sa taille. */
@@ -166,15 +256,75 @@ export function Preview() {
 
   const onPointerMove = (e: React.PointerEvent) => {
     const d = drag.current;
-    if (!d) return;
+    if (!d) {
+      if (!playing) {
+        const h = handleAt(toImage(e));
+        setCursor(h ? (h.mode === 'rotate' ? 'grab' : 'nwse-resize') : undefined);
+      }
+      return;
+    }
     const c = project.clips.find((x) => x.id === d.id);
     if (!c) return;
     const pt = toImage(e);
+
+    if (d.mode === 'scale') {
+      const k = Math.max(0.05, Math.hypot(pt.x - d.b.cx, pt.y - d.b.cy) / d.d0);
+      const o = d.orig;
+      if (o.type === 'text' && c.type === 'text') updateClip(d.id, { style: { ...c.style, size: Math.min(0.3, Math.max(0.012, o.style.size * k)) } }, d.key);
+      else if (o.type === 'shape') updateClip(d.id, { w: Math.min(1.5, Math.max(0.02, o.w * k)), h: Math.min(1.5, Math.max(0.005, o.h * k)) }, d.key);
+      else if (o.type === 'media' && c.type === 'media') {
+        const tr = transformOf(o, true);
+        updateClip(d.id, { transform: { ...transformOf(c, true), scale: Math.min(3, Math.max(0.03, tr.scale * k)) } }, d.key);
+      }
+      return;
+    }
+
+    if (d.mode === 'rotate') {
+      let deg = (Math.atan2(pt.y - d.b.cy, pt.x - d.b.cx) * 180) / Math.PI + 90;
+      if (deg > 180) deg -= 360;
+      // aimant tous les 15°, sauf avec Alt
+      const near = Math.round(deg / 15) * 15;
+      if (!e.altKey && Math.abs(deg - near) < 4) deg = near;
+      deg = Math.round(deg);
+      if (c.type === 'text') updateClip(d.id, { style: { ...c.style, rotation: deg } }, d.key);
+      else if (c.type === 'shape') updateClip(d.id, { rotation: deg }, d.key);
+      else updateClip(d.id, { transform: { ...transformOf(c, true), rotation: deg } }, d.key);
+      return;
+    }
+
     let x = (pt.x - d.dx) / W;
     let y = (pt.y - d.dy) / H;
-    // aimant sur le centre
-    if (Math.abs(x - 0.5) < 0.02) x = 0.5;
-    if (Math.abs(y - 0.5) < 0.012) y = 0.5;
+    // guides magnétiques : centre de l'image, marges, bords et centres des autres éléments (Alt pour désactiver)
+    guideLines = [];
+    if (!e.altKey) {
+      const ctx = canvasRef.current!.getContext('2d')!;
+      const others = [...activeTexts(project, playhead), ...activeOverlays(project, playhead)]
+        .filter((o) => o.id !== c.id)
+        .map((o) => boxOf(ctx, o, project, media, playhead, W, H))
+        .filter((b): b is Box => !!b && b.w < W * 0.98);
+      const xs = [W / 2, W * 0.05, W * 0.95, ...others.flatMap((b) => [b.cx, b.cx - b.w / 2, b.cx + b.w / 2])];
+      const ys = [H / 2, H * 0.05, H * 0.95, ...others.flatMap((b) => [b.cy, b.cy - b.h / 2, b.cy + b.h / 2])];
+      const tol = unit() * 6;
+      const snap = (pos: number, half: number, lines: number[]) => {
+        let best: { d: number; pos: number; line: number } | null = null;
+        for (const line of lines)
+          for (const off of [0, -half, half]) {
+            const dd = Math.abs(pos + off - line);
+            if (dd < tol && (!best || dd < best.d)) best = { d: dd, pos: line - off, line };
+          }
+        return best;
+      };
+      const sx = snap(x * W, d.b.w / 2, xs);
+      const sy = snap(y * H, d.b.h / 2, ys);
+      if (sx) {
+        x = sx.pos / W;
+        guideLines.push({ x: sx.line });
+      }
+      if (sy) {
+        y = sy.pos / H;
+        guideLines.push({ y: sy.line });
+      }
+    }
     x = Math.min(1, Math.max(0, x));
     y = Math.min(1, Math.max(0, y));
     if (c.type === 'text') {
@@ -192,8 +342,18 @@ export function Preview() {
           className="preview-canvas"
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
-          onPointerUp={() => (drag.current = null)}
-          onPointerCancel={() => (drag.current = null)}
+          onPointerUp={() => {
+            drag.current = null;
+            guideLines = [];
+            engine.current?.refresh();
+          }}
+          onPointerCancel={() => {
+            drag.current = null;
+            guideLines = [];
+            engine.current?.refresh();
+          }}
+          onPointerLeave={() => !drag.current && setCursor(undefined)}
+          style={{ cursor }}
           onWheel={onWheel}
         />
         {project.clips.length === 0 && <div className="preview-empty">Ajoute une vidéo à la timeline pour commencer</div>}

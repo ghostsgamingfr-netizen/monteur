@@ -24,12 +24,31 @@ import { analyzeBeats } from '../jobs';
 import { MEDIA_DRAG_TYPE, importFiles, mediaKindDragType } from './MediaBin';
 import { Waveform } from './Waveform';
 import { toast } from '../toast';
+import { EFFECT_DRAG_TYPE, dragging, effectApplies, whyNot } from '../effects';
 
 const TICK_STEPS = [0.1, 0.25, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600];
 const PAD = 16;
 const RULER_H = 26;
 const ROW_H: Record<Track['kind'], number> = { text: 30, overlay: 36, video: 60, audio: 44 };
 const SNAP_PX = 8;
+const STICKERS: [string, string][] = [
+  ['🔥', 'Feu'],
+  ['😂', 'Rire'],
+  ['😍', 'Cœurs'],
+  ['😱', 'Choc'],
+  ['👀', 'Regard'],
+  ['💯', 'Cent'],
+  ['❤️', 'Cœur'],
+  ['👍', 'Pouce'],
+  ['✨', 'Étincelles'],
+  ['🎉', 'Fête'],
+  ['⚡', 'Éclair'],
+  ['👉', 'Ici'],
+  ['⭐', 'Étoile'],
+  ['🤯', 'Explosion'],
+  ['💀', 'Mort de rire'],
+  ['🚀', 'Fusée'],
+];
 
 type Drag =
   | { kind: 'scrub' }
@@ -58,6 +77,7 @@ export function Timeline() {
   const [dropIndex, setDropIndex] = useState<number | null>(null);
   const [dropGhost, setDropGhost] = useState<{ trackId: string; start: number; dur: number } | null>(null);
   const [beatMsg, setBeatMsg] = useState<string | null>(null);
+  const [fxTarget, setFxTarget] = useState<{ id: string; ok: boolean } | null>(null);
   const [beatBusy, setBeatBusy] = useState(false);
 
   const { tracks, clips } = project;
@@ -226,7 +246,23 @@ export function Timeline() {
             ? 'files'
             : null;
 
+  /** Le clip sous le pointeur (pour y déposer un effet). */
+  const clipAt = (clientX: number, clientY: number) => {
+    const row = rowAt(clientY);
+    const t = xToTime(clientX);
+    return row ? clips.find((c) => c.trackId === row.id && c.start <= t && clipEnd(c) > t) ?? null : null;
+  };
+
   const onDragOver = (e: React.DragEvent) => {
+    if (e.dataTransfer.types.includes(EFFECT_DRAG_TYPE)) {
+      e.preventDefault();
+      const c = clipAt(e.clientX, e.clientY);
+      const fx = dragging.effect;
+      const ok = !!(c && fx && effectApplies(project, media, fx, c));
+      e.dataTransfer.dropEffect = ok ? 'copy' : 'none';
+      if (c?.id !== fxTarget?.id || ok !== fxTarget?.ok) setFxTarget(c ? { id: c.id, ok } : null);
+      return;
+    }
     const kind = dragKind(e.dataTransfer.types);
     if (!kind) return;
     e.preventDefault();
@@ -246,6 +282,24 @@ export function Timeline() {
 
   const onDrop = async (e: React.DragEvent) => {
     e.preventDefault();
+    const effectId = e.dataTransfer.getData(EFFECT_DRAG_TYPE);
+    if (effectId) {
+      setFxTarget(null);
+      const c = clipAt(e.clientX, e.clientY);
+      const fx = dragging.effect;
+      dragging.effect = null;
+      if (!c || !fx) return;
+      const s = useEditor.getState();
+      // déposé sur un clip de la sélection : l'effet va sur toute la sélection
+      const ids = s.selectedIds.includes(c.id) ? s.selectedIds : [c.id];
+      const n = s.applyEffect(effectId, ids);
+      if (!n) toast(whyNot(fx));
+      else {
+        if (!s.selectedIds.includes(c.id)) s.select(c.id);
+        toast(`${fx.label} : appliqué${n > 1 ? ` à ${n} clips` : ''}`);
+      }
+      return;
+    }
     const row = rowAt(e.clientY);
     const time = xToTime(e.clientX);
     const idx = mainIndexAt(e.clientX);
@@ -313,7 +367,7 @@ export function Timeline() {
     return (
       <div
         key={c.id}
-        className={`clip ${cls} ${c.id === selected ? 'selected' : selectedIds.includes(c.id) ? 'selected also' : ''} ${moving ? 'moving' : ''} ${c.type === 'media' && m?.kind === 'video' && m.hasAudio && m.peaks && track.kind !== 'audio' ? 'has-wave' : ''} ${c.type === 'media' && c.linkedTo ? 'linked' : ''}`}
+        className={`clip ${cls} ${c.id === selected ? 'selected' : selectedIds.includes(c.id) ? 'selected also' : ''} ${moving ? 'moving' : ''} ${c.type === 'media' && m?.kind === 'video' && m.hasAudio && m.peaks && track.kind !== 'audio' ? 'has-wave' : ''} ${c.type === 'media' && c.linkedTo ? 'linked' : ''} ${fxTarget?.id === c.id ? (fxTarget.ok ? 'drop-target' : 'drop-refused') : ''}`}
         style={{
           left: PAD + c.start * zoom,
           width,
@@ -397,18 +451,39 @@ export function Timeline() {
         </button>
         <select
           className="tool tool-select"
-          aria-label="Ajouter une forme ou un cadre"
+          aria-label="Ajouter une forme, un élément ou un autocollant"
           value=""
           onChange={(e) => {
-            if (e.target.value) st.addShape(e.target.value as ShapeKind);
+            const v = e.target.value;
+            if (!v) return;
+            if (v.startsWith('emoji:')) {
+              st.addText({ text: v.slice(6), style: { size: 0.11, background: null, outline: false, shadow: true, anim: 'pop', animOut: 'pop' } });
+            } else if (v === 'progress') {
+              // toute la vidéo, en bas
+              st.addShape('progress', { start: 0, duration: Math.max(1, projectDuration(useEditor.getState().project)) });
+            } else st.addShape(v as ShapeKind);
           }}
         >
-          <option value="">Forme…</option>
-          {Object.entries(SHAPE_LABELS).map(([k, v]) => (
-            <option key={k} value={k}>
-              {v}
-            </option>
-          ))}
+          <option value="">Ajouter…</option>
+          <optgroup label="Formes">
+            {(['rect', 'circle', 'band', 'frame', 'arrow'] as ShapeKind[]).map((k) => (
+              <option key={k} value={k}>
+                {SHAPE_LABELS[k]}
+              </option>
+            ))}
+          </optgroup>
+          <optgroup label="Éléments">
+            <option value="progress">Barre de progression</option>
+            <option value="countdown">Compte à rebours</option>
+            <option value="adjust">Calque d'effets</option>
+          </optgroup>
+          <optgroup label="Autocollants">
+            {STICKERS.map(([emoji, name]) => (
+              <option key={emoji} value={`emoji:${emoji}`}>
+                {emoji} {name}
+              </option>
+            ))}
+          </optgroup>
         </select>
         <select
           className="tool tool-select"
@@ -539,6 +614,7 @@ export function Timeline() {
           onDragLeave={() => {
             setDropIndex(null);
             setDropGhost(null);
+            setFxTarget(null);
           }}
           onDrop={onDrop}
           onScroll={(e) => {

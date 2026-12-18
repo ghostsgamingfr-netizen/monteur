@@ -15,15 +15,15 @@ Une case cochée = disponible en ligne.
 - [x] Aide des raccourcis (touche ?) et bouton « Signaler un problème »
 
 ## 3.2 — Effets à glisser et image
-- [ ] Bibliothèque d'effets à glisser sur la timeline (transitions, looks, mouvements, animations de texte, fondus du son), avec aperçu au survol et favoris
-- [ ] Calque d'effets (un effet appliqué à tous les plans en dessous)
-- [ ] Effets favoris enregistrés
-- [ ] Poignées dans l'aperçu (taille, rotation) et guides d'alignement magnétiques
-- [ ] Fond flou automatique pour les vidéos horizontales en vertical
-- [ ] Masques (cercle, rectangle, cœur…) avec bords adoucis
-- [ ] Modes de fusion (écran, multiplier, incrustation…)
-- [ ] Étalonnage : looks, LUT, roues de couleur, histogramme
-- [ ] Stickers et emojis animés, barre de progression, compte à rebours
+- [x] Bibliothèque d'effets à glisser sur la timeline (transitions, looks, mouvements, animations de texte, fondus du son), avec aperçu au survol et favoris
+- [x] Calque d'effets (un effet appliqué à tous les plans en dessous)
+- [x] Effets favoris enregistrés
+- [x] Poignées dans l'aperçu (taille, rotation) et guides d'alignement magnétiques
+- [x] Fond flou automatique pour les vidéos horizontales en vertical
+- [x] Masques (cercle, rectangle, cœur…) avec bords adoucis
+- [x] Modes de fusion (écran, multiplier, incrustation…)
+- [x] Étalonnage : looks, LUT, roues de couleur, histogramme
+- [x] Stickers et emojis animés, barre de progression, compte à rebours
 
 ## 3.3 — Son
 - [ ] Vumètre

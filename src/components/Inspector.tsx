@@ -6,7 +6,11 @@ import { subtitlesForClip } from '../edits';
 import { transformOf } from '../render';
 import {
   DEFAULT_FRAME,
+  BLEND_LABELS,
+  BlendMode,
   DEFAULT_FX,
+  MASK_LABELS,
+  MaskShape,
   FILTER_LABELS,
   FilterKind,
   Frame,
@@ -29,6 +33,7 @@ import {
   speedOf,
 } from '../types';
 import { RushInspector } from './RushInspector';
+import { GradeControls } from './GradePanel';
 import { ClaudePanel } from '../claude/ClaudePanel';
 
 const FONTS: TextFont[] = ['Space Grotesk', 'Inter', 'Anton', 'Playfair Display', 'Permanent Marker'];
@@ -233,6 +238,16 @@ function VisualSections({ c, overlay }: { c: MediaClip; overlay: boolean }) {
         <Slider label="Vertical" value={tr.y} min={0} max={1} step={0.005} format={pct} onChange={(v) => setTr({ y: v }, 'y')} />
         <Slider label="Rotation" value={tr.rotation} min={-180} max={180} step={1} format={deg} onChange={(v) => setTr({ rotation: v }, 'rot')} />
         <Slider label="Opacité" value={tr.opacity} min={0} max={1} step={0.01} format={pct} onChange={(v) => setTr({ opacity: v }, 'op')} />
+        {!overlay && (
+          <button
+            className={`chip ${c.backdrop === 'blur' ? 'on' : ''}`}
+            aria-pressed={c.backdrop === 'blur'}
+            onClick={() => updateClip(c.id, { backdrop: c.backdrop === 'blur' ? undefined : 'blur' })}
+            title="Remplit les bandes noires avec la même image, floutée (vidéo horizontale dans un format vertical)"
+          >
+            Fond flou dans les bandes
+          </button>
+        )}
         <div className="insp-row">
           <button className={`chip grow ${tr.kenBurns ? 'on' : ''}`} aria-pressed={tr.kenBurns} onClick={() => setTr({ kenBurns: !tr.kenBurns }, 'kb')} title="Zoom lent pendant toute la durée du clip">
             Zoom lent (Ken Burns)
@@ -263,6 +278,47 @@ function VisualSections({ c, overlay }: { c: MediaClip; overlay: boolean }) {
           Réinitialiser les effets
         </button>
       </Section>
+
+      <Section title="Étalonnage">
+        <GradeControls clipId={c.id} grade={c.grade} />
+      </Section>
+
+      {overlay && (
+        <Section title="Fusion et masque">
+          <label className="insp-field">
+            <span className="insp-label">Mode de fusion</span>
+            <select value={c.blend ?? 'normal'} onChange={(e) => updateClip(c.id, { blend: e.target.value === 'normal' ? undefined : (e.target.value as BlendMode) })}>
+              {Object.entries(BLEND_LABELS).map(([k, v]) => (
+                <option key={k} value={k}>
+                  {v}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="insp-field">
+            <span className="insp-label">Masque</span>
+            <select
+              value={c.mask?.shape ?? 'none'}
+              onChange={(e) =>
+                updateClip(c.id, { mask: e.target.value === 'none' ? undefined : { feather: 0.3, size: 1, ...c.mask, shape: e.target.value as MaskShape } })
+              }
+            >
+              <option value="none">Aucun</option>
+              {Object.entries(MASK_LABELS).map(([k, v]) => (
+                <option key={k} value={k}>
+                  {v}
+                </option>
+              ))}
+            </select>
+          </label>
+          {c.mask && (
+            <>
+              <Slider label="Taille du masque" value={c.mask.size} min={0.2} max={1.4} step={0.01} format={pct} onChange={(v) => updateClip(c.id, { mask: { ...c.mask!, size: v } }, `msize:${c.id}`)} />
+              <Slider label="Bords adoucis" value={c.mask.feather} min={0} max={1} step={0.01} format={pct} onChange={(v) => updateClip(c.id, { mask: { ...c.mask!, feather: v } }, `mfeather:${c.id}`)} />
+            </>
+          )}
+        </Section>
+      )}
 
       <Section title="Cadre" open={overlay}>
         <div className="preset-grid">
@@ -428,9 +484,52 @@ function MediaInspector({ c, isMain, isFirst, overlay }: { c: MediaClip; isMain:
 
 // ——— Formes ———
 
+/** Calque d'effets : ses effets s'appliquent à tout ce qui est en dessous, pendant sa durée. */
+function AdjustInspector({ c }: { c: ShapeClip }) {
+  const { updateClip } = useEditor.getState();
+  const fx: VideoFx = { ...DEFAULT_FX, ...c.fx };
+  const setFx = (patch: Partial<VideoFx>, key: string) => updateClip(c.id, { fx: { ...fx, ...patch } }, `${key}:${c.id}`);
+  return (
+    <>
+      <div className="insp-meta">
+        Calque d'effets
+        <span>{c.duration.toFixed(2)} s</span>
+      </div>
+      <p className="muted small">Ses effets s'appliquent à tout ce qui est en dessous (vidéo et incrustations des pistes plus basses) pendant sa durée. Étire-le sur la timeline.</p>
+      <label className="insp-field">
+        <span className="insp-label">Filtre</span>
+        <select value={fx.filter} onChange={(e) => setFx({ filter: e.target.value as FilterKind }, 'filter')}>
+          {Object.entries(FILTER_LABELS).map(([k, v]) => (
+            <option key={k} value={k}>
+              {v}
+            </option>
+          ))}
+        </select>
+      </label>
+      <Slider label="Intensité" value={c.opacity} min={0} max={1} step={0.01} format={pct} onChange={(v) => updateClip(c.id, { opacity: v }, `op:${c.id}`)} />
+      <Slider label="Luminosité" value={fx.brightness} min={0.3} max={2} step={0.01} format={pct} onChange={(v) => setFx({ brightness: v }, 'bri')} />
+      <Slider label="Contraste" value={fx.contrast} min={0.3} max={2} step={0.01} format={pct} onChange={(v) => setFx({ contrast: v }, 'con')} />
+      <Slider label="Saturation" value={fx.saturation} min={0} max={2.5} step={0.01} format={pct} onChange={(v) => setFx({ saturation: v }, 'sat')} />
+      <Slider label="Flou" value={fx.blur} min={0} max={20} step={0.5} format={(v) => v.toFixed(1)} onChange={(v) => setFx({ blur: v }, 'blur')} />
+      <Slider label="Vignettage" value={fx.vignette} min={0} max={1} step={0.01} format={pct} onChange={(v) => setFx({ vignette: v }, 'vig')} />
+      <Section title="Étalonnage">
+        <GradeControls clipId={c.id} grade={c.grade} />
+      </Section>
+      <label className="insp-field">
+        <span className="insp-label">Apparition</span>
+        <select value={c.anim} onChange={(e) => updateClip(c.id, { anim: e.target.value as ShapeClip['anim'] })}>
+          <option value="none">Directe</option>
+          <option value="fade">Fondu</option>
+        </select>
+      </label>
+    </>
+  );
+}
+
 function ShapeInspector({ c }: { c: ShapeClip }) {
   const { updateClip } = useEditor.getState();
   const set = (patch: Partial<ShapeClip>, key: string) => updateClip(c.id, patch, `${key}:${c.id}`);
+  if (c.shape === 'adjust') return <AdjustInspector c={c} />;
   return (
     <>
       <div className="insp-meta">

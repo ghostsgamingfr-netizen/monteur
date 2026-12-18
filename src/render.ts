@@ -7,6 +7,8 @@ import {
   DEFAULT_FX,
   DEFAULT_FRAME,
   MAIN_TRANSFORM,
+  Mask,
+  MaskShape,
   MediaClip,
   OVERLAY_TRANSFORM,
   Project,
@@ -19,6 +21,7 @@ import {
   mainClips,
   transitionDuration,
 } from './types';
+import { gradeImage } from './grade';
 
 export interface Frame {
   img: CanvasImageSource;
@@ -70,7 +73,8 @@ export function mediaRect(c: MediaClip, fw: number, fh: number, lt: number, W: n
   return { cx: tr.x * W, cy: tr.y * H, w: fw * s, h: fh * s, rotation: tr.rotation, opacity: tr.opacity };
 }
 
-function filterString(fx: VideoFx, H: number): string {
+/** `k` : échelle du canvas (le flou d'un filtre ignore la transformation, comme les ombres). */
+function filterString(fx: VideoFx, H: number, k = 1): string {
   const parts: string[] = [];
   if (fx.brightness !== 1) parts.push(`brightness(${fx.brightness})`);
   if (fx.contrast !== 1) parts.push(`contrast(${fx.contrast})`);
@@ -95,8 +99,167 @@ function filterString(fx: VideoFx, H: number): string {
       parts.push('saturate(1.5)', 'contrast(1.1)');
       break;
   }
-  if (fx.blur > 0) parts.push(`blur(${((fx.blur / 1000) * H).toFixed(1)}px)`);
+  if (fx.blur > 0) parts.push(`blur(${((fx.blur / 1000) * H * k).toFixed(1)}px)`);
   return parts.length ? parts.join(' ') : 'none';
+}
+
+/** Image + filtre + teinte chaude/froide + vignettage, dans le rectangle donné. */
+function paintImage(g: Ctx, img: CanvasImageSource, fx: VideoFx, x: number, y: number, w: number, h: number, H: number, k: number, a: number) {
+  g.filter = filterString(fx, H, k);
+  g.drawImage(img, x, y, w, h);
+  g.filter = 'none';
+  tint(g, fx, x, y, w, h, a);
+}
+
+function tint(g: Ctx, fx: VideoFx, x: number, y: number, w: number, h: number, a: number) {
+  const op = g.globalCompositeOperation;
+  if (fx.filter === 'warm' || fx.filter === 'cold') {
+    g.globalCompositeOperation = 'soft-light';
+    g.globalAlpha = a * 0.35;
+    g.fillStyle = fx.filter === 'warm' ? '#ff9a3c' : '#3c8cff';
+    g.fillRect(x, y, w, h);
+    g.globalCompositeOperation = op;
+    g.globalAlpha = a;
+  }
+  if (fx.vignette > 0) {
+    const cx = x + w / 2;
+    const cy = y + h / 2;
+    const gr = g.createRadialGradient(cx, cy, Math.min(w, h) * 0.25, cx, cy, Math.hypot(w, h) / 2);
+    gr.addColorStop(0, 'rgba(0,0,0,0)');
+    gr.addColorStop(1, `rgba(0,0,0,${0.85 * fx.vignette})`);
+    g.fillStyle = gr;
+    g.fillRect(x, y, w, h);
+  }
+}
+
+let currentLuts: Project['luts'];
+
+// Calques de travail réutilisés (masques, calques d'effets)
+const layers: (OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D)[] = [];
+function layerCtx(i: number, w: number, h: number) {
+  let g = layers[i];
+  if (!g) {
+    const canvas = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(w, h) : Object.assign(document.createElement('canvas'), { width: w, height: h });
+    g = canvas.getContext('2d') as OffscreenCanvasRenderingContext2D;
+    layers[i] = g;
+  }
+  if (g.canvas.width !== w || g.canvas.height !== h) {
+    g.canvas.width = w;
+    g.canvas.height = h;
+  } else {
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.clearRect(0, 0, w, h);
+  }
+  g.globalAlpha = 1;
+  g.globalCompositeOperation = 'source-over';
+  g.filter = 'none';
+  return g;
+}
+
+/** Tracé d'une forme de masque centrée dans un rectangle w × h. */
+export function maskPath(g: Ctx | Path2D, shape: MaskShape, w: number, h: number, size: number) {
+  const cx = w / 2;
+  const cy = h / 2;
+  const s = Math.min(w, h) * size;
+  const ctx = g as CanvasRenderingContext2D;
+  if (!(g instanceof Path2D)) ctx.beginPath();
+  switch (shape) {
+    case 'circle':
+      g.ellipse(cx, cy, s / 2, s / 2, 0, 0, Math.PI * 2);
+      break;
+    case 'rect': {
+      const rw = w * size;
+      const rh = h * size;
+      const r = Math.min(rw, rh) * 0.12;
+      const x = cx - rw / 2;
+      const y = cy - rh / 2;
+      g.moveTo(x + r, y);
+      g.arcTo(x + rw, y, x + rw, y + rh, r);
+      g.arcTo(x + rw, y + rh, x, y + rh, r);
+      g.arcTo(x, y + rh, x, y, r);
+      g.arcTo(x, y, x + rw, y, r);
+      g.closePath();
+      break;
+    }
+    case 'diamond':
+      g.moveTo(cx, cy - s / 2);
+      g.lineTo(cx + s / 2, cy);
+      g.lineTo(cx, cy + s / 2);
+      g.lineTo(cx - s / 2, cy);
+      g.closePath();
+      break;
+    case 'star':
+      for (let i = 0; i < 10; i++) {
+        const r = (i % 2 ? 0.22 : 0.5) * s;
+        const ang = -Math.PI / 2 + (i * Math.PI) / 5;
+        const px = cx + r * Math.cos(ang);
+        const py = cy + r * Math.sin(ang) + s * 0.04;
+        if (i) g.lineTo(px, py);
+        else g.moveTo(px, py);
+      }
+      g.closePath();
+      break;
+    case 'heart': {
+      const x = cx - s / 2;
+      const y = cy - s / 2;
+      const P = (u: number, v: number) => [x + u * s, y + v * s] as const;
+      g.moveTo(...P(0.5, 0.25));
+      g.bezierCurveTo(...P(0.5, 0.22), ...P(0.45, 0.08), ...P(0.25, 0.08));
+      g.bezierCurveTo(...P(0, 0.08), ...P(0, 0.35), ...P(0, 0.35));
+      g.bezierCurveTo(...P(0, 0.52), ...P(0.17, 0.72), ...P(0.5, 0.92));
+      g.bezierCurveTo(...P(0.83, 0.72), ...P(1, 0.52), ...P(1, 0.35));
+      g.bezierCurveTo(...P(1, 0.35), ...P(1, 0.08), ...P(0.75, 0.08));
+      g.bezierCurveTo(...P(0.55, 0.08), ...P(0.5, 0.22), ...P(0.5, 0.25));
+      g.closePath();
+      break;
+    }
+  }
+}
+
+function applyMask(g: Ctx, m: Mask, w: number, h: number, k: number) {
+  const feather = Math.max(0, Math.min(1, m.feather)) * 0.06 * Math.min(w, h);
+  g.globalCompositeOperation = 'destination-in';
+  g.globalAlpha = 1;
+  // le bord adouci reste à l'intérieur de la forme
+  const size = Math.max(0.05, m.size - (feather * 2.2) / Math.min(w, h));
+  if (feather > 0) g.filter = `blur(${(feather * k).toFixed(1)}px)`;
+  maskPath(g, m.shape, w, h, size);
+  g.fillStyle = '#000';
+  g.fill();
+  g.filter = 'none';
+  g.globalCompositeOperation = 'source-over';
+}
+
+/** Fond flou : la même image, agrandie pour remplir le cadre, floutée et assombrie. */
+function drawBackdrop(ctx: Ctx, f: Frame, W: number, H: number, alpha: number, dx: number) {
+  const s = Math.max(W / f.w, H / f.h) * 1.1;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.filter = `blur(${(H * 0.03 * shadowScale(ctx)).toFixed(1)}px) brightness(0.7) saturate(1.15)`;
+  ctx.drawImage(f.img, (W - f.w * s) / 2 + dx, (H - f.h * s) / 2, f.w * s, f.h * s);
+  ctx.restore();
+}
+
+/** Calque d'effets : applique ses effets à tout ce qui a déjà été dessiné. */
+function drawAdjust(ctx: Ctx, s: ShapeClip, lt: number, H: number, still: boolean) {
+  const fx = { ...DEFAULT_FX, ...s.fx };
+  const an = still ? { alpha: 1 } : shapeAnim(s, lt, H);
+  const alpha = an.alpha * s.opacity;
+  if (alpha <= 0) return;
+  const cw = ctx.canvas.width;
+  const ch = ctx.canvas.height;
+  const k = shadowScale(ctx);
+  const g = layerCtx(1, cw, ch);
+  g.drawImage(ctx.canvas, 0, 0);
+  const src = gradeImage(g.canvas, cw, ch, s.grade, currentLuts);
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalAlpha = alpha;
+  ctx.filter = filterString(fx, H, k);
+  ctx.drawImage(src, 0, 0, cw, ch);
+  ctx.filter = 'none';
+  tint(ctx, fx, 0, 0, cw, ch, alpha);
+  ctx.restore();
 }
 
 interface TransOpts {
@@ -111,6 +274,10 @@ function drawVisual(ctx: Ctx, c: MediaClip, f: Frame, lt: number, W: number, H: 
   const r = mediaRect(c, f.w, f.h, lt, W, H, overlay);
   const a = alpha * r.opacity;
   if (a <= 0) return;
+  // étalonnage d'abord (sur la carte graphique), puis tout le reste comme d'habitude
+  const graded = gradeImage(f.img, f.w, f.h, c.grade, currentLuts);
+  if (graded !== f.img) f = { ...f, img: graded };
+  if (!overlay && c.backdrop === 'blur') drawBackdrop(ctx, f, W, H, alpha, dx);
   const fx = { ...DEFAULT_FX, ...c.fx };
   const fr = { ...DEFAULT_FRAME, ...c.frame };
   const w = r.w * scale;
@@ -124,7 +291,7 @@ function drawVisual(ctx: Ctx, c: MediaClip, f: Frame, lt: number, W: number, H: 
   ctx.translate(r.cx + dx, r.cy);
   if (r.rotation) ctx.rotate((r.rotation * Math.PI) / 180);
 
-  if (fr.shadow) {
+  if (fr.shadow && !c.mask) {
     ctx.save();
     ctx.shadowColor = 'rgba(0,0,0,0.55)';
     const k = shadowScale(ctx);
@@ -136,29 +303,33 @@ function drawVisual(ctx: Ctx, c: MediaClip, f: Frame, lt: number, W: number, H: 
     ctx.restore();
   }
 
+  const k = shadowScale(ctx);
+  const blend = overlay && c.blend && c.blend !== 'normal' ? (c.blend as GlobalCompositeOperation) : null;
+
+  if (c.mask) {
+    // l'image passe par un calque à part, découpé par le masque aux bords adoucis
+    const pw = Math.max(1, Math.ceil(w * k));
+    const ph = Math.max(1, Math.ceil(h * k));
+    const g = layerCtx(0, pw, ph);
+    g.setTransform(k, 0, 0, k, 0, 0);
+    paintImage(g, f.img, fx, 0, 0, w, h, H, k, 1);
+    applyMask(g, c.mask, w, h, k);
+    ctx.save();
+    if (fr.shadow) ctx.filter = `drop-shadow(0 ${(H * 0.008 * k).toFixed(1)}px ${(H * 0.015 * k).toFixed(1)}px rgba(0,0,0,0.55))`;
+    if (blend) ctx.globalCompositeOperation = blend;
+    ctx.drawImage(g.canvas, 0, 0, pw, ph, x, y, w, h);
+    ctx.restore();
+    ctx.restore();
+    return;
+  }
+
   ctx.save();
   if (radius > 0) {
     roundRect(ctx, x, y, w, h, radius);
     ctx.clip();
   }
-  ctx.filter = filterString(fx, H);
-  ctx.drawImage(f.img, x, y, w, h);
-  ctx.filter = 'none';
-  if (fx.filter === 'warm' || fx.filter === 'cold') {
-    ctx.globalCompositeOperation = 'soft-light';
-    ctx.globalAlpha = a * 0.35;
-    ctx.fillStyle = fx.filter === 'warm' ? '#ff9a3c' : '#3c8cff';
-    ctx.fillRect(x, y, w, h);
-    ctx.globalCompositeOperation = 'source-over';
-    ctx.globalAlpha = a;
-  }
-  if (fx.vignette > 0) {
-    const g = ctx.createRadialGradient(0, 0, Math.min(w, h) * 0.25, 0, 0, Math.hypot(w, h) / 2);
-    g.addColorStop(0, 'rgba(0,0,0,0)');
-    g.addColorStop(1, `rgba(0,0,0,${0.85 * fx.vignette})`);
-    ctx.fillStyle = g;
-    ctx.fillRect(x, y, w, h);
-  }
+  if (blend) ctx.globalCompositeOperation = blend;
+  paintImage(ctx, f.img, fx, x, y, w, h, H, k, a);
   ctx.restore();
 
   if (fr.border > 0) {
@@ -245,6 +416,7 @@ export function shapeRect(s: ShapeClip, W: number, H: number) {
 }
 
 export function drawShape(ctx: Ctx, s: ShapeClip, lt: number, W: number, H: number, still = false) {
+  if (s.shape === 'adjust') return drawAdjust(ctx, s, lt, H, still);
   const an = still ? { alpha: 1, scale: 1, dy: 0 } : shapeAnim(s, lt, H);
   const alpha = an.alpha * s.opacity;
   if (alpha <= 0) return;
@@ -282,6 +454,42 @@ export function drawShape(ctx: Ctx, s: ShapeClip, lt: number, W: number, H: numb
       ctx.closePath();
       if (lw > 0) ctx.stroke();
       else ctx.fill();
+      break;
+    }
+    case 'progress': {
+      // barre qui se remplit pendant la durée du clip
+      const prog = clamp01(lt / Math.max(s.duration, 0.01));
+      const rad = s.radius * H;
+      ctx.globalAlpha = alpha * 0.25;
+      roundRect(ctx, x, y, r.w, r.h, rad);
+      ctx.fill();
+      ctx.globalAlpha = alpha;
+      if (prog > 0) {
+        roundRect(ctx, x, y, r.w * prog, r.h, rad);
+        ctx.fill();
+      }
+      break;
+    }
+    case 'countdown': {
+      const left = Math.max(0, s.duration - lt);
+      const n = Math.ceil(left - 1e-6);
+      const rad = Math.min(r.w, r.h) / 2;
+      const ring = Math.max(lw, H * 0.004);
+      ctx.lineWidth = ring;
+      ctx.globalAlpha = alpha * 0.25;
+      ctx.beginPath();
+      ctx.arc(0, 0, rad - ring / 2, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.globalAlpha = alpha;
+      const frac = left - Math.floor(left - 1e-6); // part restante de la seconde en cours
+      ctx.beginPath();
+      ctx.arc(0, 0, rad - ring / 2, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * frac);
+      ctx.lineCap = 'round';
+      ctx.stroke();
+      ctx.font = `700 ${Math.round(rad * 1.1)}px "Space Grotesk", sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(String(n), 0, rad * 0.05);
       break;
     }
     case 'frame': {
@@ -507,6 +715,7 @@ export function activeOverlays(p: Project, t: number): (MediaClip | ShapeClip)[]
 
 /** `stillId` : clip affiché sans animation (celui qu'on est en train de modifier, à l'arrêt). */
 export function renderFrame(ctx: Ctx, p: Project, t: number, W: number, H: number, get: FrameGetter, stillId?: string | null) {
+  currentLuts = p.luts;
   ctx.fillStyle = '#000';
   ctx.fillRect(0, 0, W, H);
   drawMain(ctx, p, t, W, H, get);

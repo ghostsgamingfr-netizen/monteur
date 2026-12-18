@@ -111,7 +111,7 @@ export function selectionEnd(p: Project, ids: string[]): number {
 // ——— Effets ———
 
 export type Look =
-  | { type: 'media'; fx: MediaClip['fx']; frame: MediaClip['frame']; transform: MediaClip['transform']; volume: number; fadeIn: number; fadeOut: number }
+  | { type: 'media'; fx: MediaClip['fx']; grade: MediaClip['grade']; frame: MediaClip['frame']; transform: MediaClip['transform']; volume: number; fadeIn: number; fadeOut: number }
   | { type: 'text'; style: Omit<TextClip['style'], 'x' | 'y'> }
   | { type: 'shape'; look: Pick<ShapeClip, 'color' | 'opacity' | 'stroke' | 'radius' | 'anim'> };
 
@@ -124,7 +124,7 @@ export function lookOf(c: Clip): Look {
     return { type: 'text', style: clone(style) };
   }
   if (c.type === 'shape') return { type: 'shape', look: { color: c.color, opacity: c.opacity, stroke: c.stroke, radius: c.radius, anim: c.anim } };
-  return { type: 'media', fx: clone(c.fx), frame: clone(c.frame), transform: clone(c.transform), volume: c.volume, fadeIn: c.fadeIn, fadeOut: c.fadeOut };
+  return { type: 'media', fx: clone(c.fx), grade: clone(c.grade), frame: clone(c.frame), transform: clone(c.transform), volume: c.volume, fadeIn: c.fadeIn, fadeOut: c.fadeOut };
 }
 
 /** Applique un « look » aux clips du même genre. Renvoie le nombre de clips modifiés. */
@@ -137,7 +137,7 @@ export function applyLook(p: Project, ids: string[], look: Look, isVisual: (c: M
     if (c.type === 'shape' && look.type === 'shape') return { ...c, ...look.look };
     if (c.type === 'media' && look.type === 'media') {
       const sound = { volume: look.volume, fadeIn: Math.min(look.fadeIn, clipDuration(c)), fadeOut: Math.min(look.fadeOut, clipDuration(c)) };
-      return isVisual(c) ? { ...c, ...sound, fx: clone(look.fx), frame: clone(look.frame), transform: clone(look.transform) } : { ...c, ...sound };
+      return isVisual(c) ? { ...c, ...sound, fx: clone(look.fx), grade: clone(look.grade), frame: clone(look.frame), transform: clone(look.transform) } : { ...c, ...sound };
     }
     return c;
   });

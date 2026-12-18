@@ -34,6 +34,7 @@ import {
   sortTracks,
   uid,
 } from './types';
+import { applyEffect as applyEffectTo, effectById } from './effects';
 import { Look, applyLook, collectClips, lookOf, pasteClips, selectionEnd } from './clipboard';
 
 export interface AddClipOptions {
@@ -117,6 +118,12 @@ interface EditorState {
   /** Colle à la tête de lecture (ou à l'instant donné). Renvoie le nombre de clips collés. */
   paste: (at?: number) => number;
   duplicateSelection: () => number;
+  /** Applique un effet de la bibliothèque aux clips donnés (par défaut la sélection). Renvoie le nombre de clips touchés. */
+  applyEffect: (effectId: string, ids?: string[]) => number;
+  /** Aperçu d'un effet survolé, sans l'enregistrer (null pour revenir au projet). */
+  previewEffect: (effectId: string | null, ids?: string[]) => void;
+  /** Projet réel pendant l'aperçu d'un effet. */
+  previewBase: Project | null;
   look: Look | null;
   copyLook: () => boolean;
   /** Applique les effets copiés à la sélection. Renvoie le nombre de clips modifiés. */
@@ -141,6 +148,8 @@ export const useEditor = create<EditorState>((set, get) => {
 
   /** Applique une modification annulable au projet. */
   const commit = (fn: (p: Project) => Project, key?: string, extra?: Partial<EditorState>) => {
+    const base = get().previewBase;
+    if (base) set({ project: base, previewBase: null });
     const now = performance.now();
     const coalesce = !!key && key === lastKey && now - lastTime < COALESCE_MS;
     lastKey = key ?? null;
@@ -609,6 +618,30 @@ export const useEditor = create<EditorState>((set, get) => {
       if (!res.ids.length) return 0;
       commit(() => res.project, undefined, { selectedIds: res.ids, selectedClipId: res.ids[0], selectedMediaId: null });
       return res.ids.length;
+    },
+
+    applyEffect: (effectId, ids) => {
+      get().previewEffect(null);
+      const e = effectById(effectId);
+      const targets = ids ?? currentSelection();
+      if (!e || !targets.length) return 0;
+      const res = applyEffectTo(get().project, get().media, e, targets);
+      if (res.count) commit(() => res.project);
+      return res.count;
+    },
+    previewBase: null,
+    previewEffect: (effectId, ids) => {
+      const base = get().previewBase;
+      if (!effectId) {
+        if (base) set({ project: base, previewBase: null });
+        return;
+      }
+      const e = effectById(effectId);
+      const project = base ?? get().project;
+      const targets = ids ?? currentSelection();
+      if (!e || !targets.length) return;
+      const res = applyEffectTo(project, get().media, e, targets);
+      set({ project: res.count ? normalize(res.project) : project, previewBase: project });
     },
 
     look: null,

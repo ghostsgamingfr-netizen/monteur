@@ -117,6 +117,57 @@ export interface Transform {
   kenBurns: boolean; // zoom lent pendant le clip
 }
 
+/** Mode de fusion d'une incrustation avec ce qu'il y a dessous. */
+export type BlendMode = 'normal' | 'screen' | 'multiply' | 'overlay' | 'soft-light' | 'lighten' | 'darken' | 'difference';
+
+export const BLEND_LABELS: Record<BlendMode, string> = {
+  normal: 'Normal',
+  screen: 'Écran (éclaircit)',
+  multiply: 'Produit (assombrit)',
+  overlay: 'Incrustation (contraste)',
+  'soft-light': 'Lumière douce',
+  lighten: 'Éclaircir',
+  darken: 'Obscurcir',
+  difference: 'Différence',
+};
+
+export type MaskShape = 'circle' | 'rect' | 'heart' | 'star' | 'diamond';
+
+export const MASK_LABELS: Record<MaskShape, string> = {
+  circle: 'Cercle',
+  rect: 'Rectangle arrondi',
+  heart: 'Cœur',
+  star: 'Étoile',
+  diamond: 'Losange',
+};
+
+/** Masque : ne garde qu'une forme de l'image, aux bords plus ou moins adoucis. */
+export interface Mask {
+  shape: MaskShape;
+  feather: number; // 0 = bord net … 1 = très doux
+  size: number; // 1 = la forme touche les bords de l'image
+}
+
+/** Étalonnage (voir grade.ts). Les roues : un point dans un disque de rayon 1. */
+export interface Grade {
+  exposure: number; // en diaphragmes, -2..2
+  temperature: number; // -1 froid … 1 chaud
+  tint: number; // -1 vert … 1 magenta
+  shadows: { x: number; y: number };
+  midtones: { x: number; y: number };
+  highlights: { x: number; y: number };
+  lutId: string | null;
+  lutAmount: number; // 0..1
+}
+
+/** LUT 3D importée (.cube), en octets RGB encodés en base64. */
+export interface Lut {
+  id: string;
+  name: string;
+  size: number;
+  data: string;
+}
+
 interface ClipBase {
   id: string;
   trackId: string;
@@ -137,6 +188,11 @@ export interface MediaClip extends ClipBase {
   fx?: VideoFx;
   transform?: Transform;
   frame?: Frame;
+  /** vidéo principale : bandes remplies par la même image floutée (vidéo horizontale en vertical) */
+  backdrop?: 'blur';
+  grade?: Grade;
+  blend?: BlendMode;
+  mask?: Mask;
   /** le son de cette vidéo a été détaché sur une piste son (il n'est plus joué ici) */
   audioDetached?: boolean;
   /** son détaché : clip vidéo auquel il reste calé, et son décalage par rapport à lui (s) */
@@ -176,7 +232,7 @@ export interface TextClip extends ClipBase {
   style: TextStyle;
 }
 
-export type ShapeKind = 'rect' | 'circle' | 'band' | 'frame' | 'arrow';
+export type ShapeKind = 'rect' | 'circle' | 'band' | 'frame' | 'arrow' | 'adjust' | 'progress' | 'countdown';
 
 export interface ShapeClip extends ClipBase {
   type: 'shape';
@@ -192,6 +248,9 @@ export interface ShapeClip extends ClipBase {
   radius: number; // fraction de la hauteur
   rotation: number;
   anim: 'none' | 'fade' | 'pop' | 'slide';
+  /** calque d'effets : effets appliqués à tout ce qui est en dessous */
+  fx?: VideoFx;
+  grade?: Grade;
 }
 
 export type Clip = MediaClip | TextClip | ShapeClip;
@@ -202,6 +261,8 @@ export interface Project {
   clips: Clip[];
   categories: Category[];
   rushes: Record<string, RushInfo>;
+  /** LUT importées pour l'étalonnage */
+  luts?: Record<string, Lut>;
 }
 
 // ——— Constantes et aides ———
@@ -233,6 +294,9 @@ export const SHAPE_LABELS: Record<ShapeKind, string> = {
   band: 'Bandeau',
   frame: 'Cadre',
   arrow: 'Flèche',
+  adjust: "Calque d'effets",
+  progress: 'Barre de progression',
+  countdown: 'Compte à rebours',
 };
 
 export const DEFAULT_TEXT_STYLE: TextStyle = {
@@ -283,6 +347,12 @@ export function defaultShape(kind: ShapeKind): Omit<ShapeClip, 'id' | 'trackId' 
       return { ...base, w: 1, h: 1, stroke: 0.02, color: '#ffffff', radius: 0, anim: 'fade' };
     case 'arrow':
       return { ...base, w: 0.3, h: 0.08, color: '#ffd23f' };
+    case 'adjust':
+      return { ...base, w: 1, h: 1, anim: 'none', color: '#c792ff', fx: { ...DEFAULT_FX, filter: 'bw' } };
+    case 'progress':
+      return { ...base, w: 1, h: 0.012, y: 0.994, radius: 0, anim: 'none', color: '#ff8a3d', duration: 10 };
+    case 'countdown':
+      return { ...base, w: 0.22, h: 0.22, y: 0.4, color: '#ffffff', stroke: 0.008, anim: 'fade', duration: 5 };
     default:
       return base;
   }

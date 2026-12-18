@@ -5,6 +5,19 @@ Chaque version commence par `## X.Y.Z — date`. Ce que tu prépares pour la pro
 
 ## À venir
 
+- Onglet « Effets » à gauche : transitions, looks, mouvements, entrées et sorties de texte, fondus du son, à glisser sur un clip
+- Survol d'un effet : il s'affiche tout de suite sur le clip sélectionné ; un clic l'applique
+- Étoile sur un effet pour le garder dans les favoris
+- Fond flou : une vidéo horizontale dans un format vertical remplit les bandes avec sa propre image floutée
+- Masques (cercle, cœur, étoile, rectangle, losange) aux bords adoucis sur les incrustations
+- Modes de fusion des incrustations (écran, produit, incrustation, lumière douce…)
+- Calque d'effets : un look ou un réglage appliqué à tout ce qui est en dessous, le temps du calque
+- Barre de progression, compte à rebours et autocollants emoji dans le menu « Ajouter… » de la timeline
+- Poignées dans l'aperçu : coins pour agrandir, rond du haut pour tourner (aimant tous les 15°)
+- Guides d'alignement magnétiques sur le centre, les marges et les autres éléments (Alt pour s'en passer)
+- Étalonnage : exposition, température, teinte, roues ombres / tons moyens / lumières, LUT .cube, histogramme et 6 préréglages
+- Le flou des effets est maintenant le même dans l'aperçu et dans la vidéo exportée
+
 ## 3.1.0 — 2026-12-18
 - Plusieurs projets : bouton du projet en haut pour en créer, ouvrir, renommer, dupliquer ou supprimer
 - Enregistrer un projet dans un fichier .monteur (vidéos comprises) et le rouvrir sur un autre PC
